@@ -1,0 +1,11 @@
+bin/
+obj/
+dist/
+artifacts/
+docs/
+.vs/
+.idea/
+*.user
+*.partial.*
+*.zip
+*.exe

@@ -1,0 +1,53 @@
+{
+  "runtimeTarget": {
+    "name": ".NETCoreApp,Version=v10.0/win-x64",
+    "signature": ""
+  },
+  "compilationOptions": {},
+  "targets": {
+    ".NETCoreApp,Version=v10.0": {},
+    ".NETCoreApp,Version=v10.0/win-x64": {
+      "FFmpegConverter/1.1.0": {
+        "dependencies": {
+          "FFmpegConverter.Core": "1.1.0",
+          "FFmpegConverter.Core.Reference": "1.1.0.0"
+        },
+        "runtime": {
+          "FFmpegConverter.dll": {}
+        }
+      },
+      "FFmpegConverter.Core/1.1.0": {
+        "runtime": {
+          "FFmpegConverter.Core.dll": {
+            "fileVersion": "0.0.0.0"
+          }
+        }
+      },
+      "FFmpegConverter.Core.Reference/1.1.0.0": {
+        "runtime": {
+          "FFmpegConverter.Core.dll": {
+            "assemblyVersion": "1.1.0.0",
+            "fileVersion": "1.1.0.0"
+          }
+        }
+      }
+    }
+  },
+  "libraries": {
+    "FFmpegConverter/1.1.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    },
+    "FFmpegConverter.Core/1.1.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    },
+    "FFmpegConverter.Core.Reference/1.1.0.0": {
+      "type": "reference",
+      "serviceable": false,
+      "sha512": ""
+    }
+  }
+}

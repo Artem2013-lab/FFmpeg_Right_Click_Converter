@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write      # create the GitHub Release
+      id-token: write      # build provenance attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Read version from tag
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ($env:TAG -notmatch '^v(\d+\.\d+\.\d+)$') { throw "Tag must look like v1.2.3" }
+          "VERSION=$($Matches[1])" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - name: Get FFmpeg for tests
+        shell: pwsh
+        run: ./tools/get-ffmpeg.ps1 -Destination "$env:RUNNER_TEMP/ffmpeg"
+      - name: Test
+        run: dotnet run --project tests/Checks -c Release
+      - name: Package
+        shell: pwsh
+        run: ./tools/package.ps1 -Version $env:VERSION
+      - name: Attest build provenance
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: artifacts/*.zip
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $files = @(Get-ChildItem artifacts/*.zip).FullName + (Resolve-Path artifacts/SHA256SUMS.txt).Path
+          gh release create $env:TAG @files --verify-tag --title "FFmpeg Right-Click Converter $env:VERSION" --generate-notes
+          if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
