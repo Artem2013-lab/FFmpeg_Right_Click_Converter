@@ -61,7 +61,7 @@ On Windows 11 the entry is in the classic menu: right-click a file, then
 **Show more options** (or Shift + right-click), then **FFmpeg Converter**.
 
 Releases are **not code-signed**, so Windows SmartScreen may warn about an unknown
-publisher, and Smart App Control may block the file entirely. See [docs/SIGNING.md](docs/SIGNING.md).
+publisher, and Smart App Control may block the file entirely. See [docs/SIGNING.md](SIGNING.md).
 
 ## Usage
 
