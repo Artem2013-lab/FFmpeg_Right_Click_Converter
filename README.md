@@ -8,11 +8,26 @@ application that runs the FFmpeg you already have installed.
 ## Features
 
 - Context menu entries for video, audio and image files.
+
+  <img width="430" height="407" alt="Windows Explorer context menu with image file" src="https://github.com/user-attachments/assets/eb586cb8-773d-4813-a093-3ace96216317" />
+
+  <img width="430" height="701" alt="Windows Explorer context menu with video file" src="https://github.com/user-attachments/assets/a0c3ee99-c395-45b1-a4b3-9df6b8bbc02b" />
+
+
 - One-click actions open only a small progress window: file name, stage, progress,
   time estimate, technical log and Cancel. It closes itself on success and stays open
   on errors.
+
+  <img width="430" height="380" alt="Conversion progress window for file format change" src="https://github.com/user-attachments/assets/f10a89a2-59f9-4310-8692-9bba8e932737" />
+
+  <img width="430" height="623" alt="Conversion progress window for file codec change" src="https://github.com/user-attachments/assets/3020c1cd-0d55-4677-bc44-2f4fb9ee1db3" />
+
+
 - Full window for settings: container, video and audio codec, resolution, frame rate,
   quality presets, CRF and bitrate, output folder and name, batch queue, drag and drop.
+
+  <img width="1918" height="1024" alt="Full window view" src="https://github.com/user-attachments/assets/930fe976-2253-4edb-9485-5e6174696873" />
+
 - Compatibility profiles: TVs and set-top boxes (H.264 1080p), older devices (H.264
   720p), newer phones and 4K TVs (H.265), web (VP9/Opus), messengers (small 720p).
   Profiles use widely supported settings but **cannot guarantee** that a particular
@@ -91,7 +106,7 @@ file, but not a compromised repository. For public repositories the release work
 records a GitHub build provenance attestation:
 
 ```
-gh attestation verify FFmpegConverter-1.1.0-win-x64.zip --repo OWNER/REPO
+gh attestation verify FFmpegConverter-1.1.0-win-x64.zip --repo Artem2013-lab/FFmpeg_Right_Click_Converter
 ```
 
 Neither is a code signature or an independent security audit.
