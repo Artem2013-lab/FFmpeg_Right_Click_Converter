@@ -9,18 +9,18 @@ application that runs the FFmpeg you already have installed.
 
 - Context menu entries for video, audio and image files.
 
-  <img width="430" height="407" alt="Windows Explorer context menu with image file" src="https://github.com/user-attachments/assets/eb586cb8-773d-4813-a093-3ace96216317" />
+  <img alt="Windows Explorer context menu with image file" src="https://github.com/user-attachments/assets/eb586cb8-773d-4813-a093-3ace96216317" />
 
-  <img width="430" height="701" alt="Windows Explorer context menu with video file" src="https://github.com/user-attachments/assets/a0c3ee99-c395-45b1-a4b3-9df6b8bbc02b" />
+  <img alt="Windows Explorer context menu with video file" src="https://github.com/user-attachments/assets/16cd3918-f6d0-47cf-ab03-706cf262b161" />
 
 
 - One-click actions open only a small progress window: file name, stage, progress,
   time estimate, technical log and Cancel. It closes itself on success and stays open
   on errors.
 
-  <img width="430" height="380" alt="Conversion progress window for file format change" src="https://github.com/user-attachments/assets/f10a89a2-59f9-4310-8692-9bba8e932737" />
+  <img width="480" height="297" alt="Conversion progress window for file format change" src="https://github.com/user-attachments/assets/f10a89a2-59f9-4310-8692-9bba8e932737" />
 
-  <img width="430" height="623" alt="Conversion progress window for file codec change" src="https://github.com/user-attachments/assets/3020c1cd-0d55-4677-bc44-2f4fb9ee1db3" />
+  <img width="480" height="560" alt="Conversion progress window for file codec change" src="https://github.com/user-attachments/assets/3020c1cd-0d55-4677-bc44-2f4fb9ee1db3" />
 
 
 - Full window for settings: container, video and audio codec, resolution, frame rate,
