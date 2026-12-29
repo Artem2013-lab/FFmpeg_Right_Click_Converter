@@ -13,6 +13,7 @@ public sealed class FFmpeg
     public required string Version { get; init; }
     public required IReadOnlySet<string> Encoders { get; init; }
     public required IReadOnlySet<string> Muxers { get; init; }
+    public IReadOnlySet<string> Decoders { get; init; } = new HashSet<string>();
 
     private static string Exe(string name) => OperatingSystem.IsWindows() ? name + ".exe" : name;
 
@@ -50,6 +51,7 @@ public sealed class FFmpeg
                 if (version.ExitCode != 0 || probe.ExitCode != 0) continue;
                 var encoders = await RunAsync(ffmpeg, ["-hide_banner", "-encoders"], token);
                 var muxers = await RunAsync(ffmpeg, ["-hide_banner", "-muxers"], token);
+                var decoders = await RunAsync(ffmpeg, ["-hide_banner", "-decoders"], token);
                 var available = ParseList(encoders.Output);
                 await RemoveBrokenHardwareAsync(ffmpeg, available, token);
                 return new FFmpeg
@@ -59,6 +61,7 @@ public sealed class FFmpeg
                     Version = version.Output.Split('\n')[0].Trim(),
                     Encoders = available,
                     Muxers = ParseList(muxers.Output),
+                    Decoders = ParseList(decoders.Output),
                 };
             }
             catch (System.ComponentModel.Win32Exception)
@@ -118,7 +121,7 @@ public sealed class FFmpeg
         string file, IEnumerable<string> arguments, CancellationToken token)
     {
         using var process = Process.Start(StartInfo(file, arguments))
-            ?? throw new ConversionException($"Не удалось запустить {file}");
+            ?? throw new ConversionException(Loc.T("Не удалось запустить {0}", file));
         process.StandardInput.Close();
         var output = process.StandardOutput.ReadToEndAsync(token);
         var error = process.StandardError.ReadToEndAsync(token);

@@ -18,6 +18,8 @@ public sealed record MediaInfo(
         ["mp3", "wav", "flac", "aac", "m4a", "ogg", "opus", "wma", "aif", "aiff", "ac3", "mka", "amr"];
     public static readonly string[] ImageExtensions =
         ["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff", "gif"];
+    /// <summary>Только входной формат: превращается в PNG.</summary>
+    public static readonly string[] VectorExtensions = ["svg"];
 
     public IEnumerable<StreamInfo> Video => Streams.Where(s => s.Type == "video" && !s.AttachedPicture);
     public IEnumerable<StreamInfo> Audio => Streams.Where(s => s.Type == "audio");
@@ -27,9 +29,9 @@ public sealed record MediaInfo(
     public static async Task<MediaInfo> ProbeAsync(FFmpeg ffmpeg, string path, CancellationToken token = default)
     {
         path = System.IO.Path.GetFullPath(path);
-        if (!File.Exists(path)) throw new ConversionException("Файл не найден: " + path);
+        if (!File.Exists(path)) throw new ConversionException(Loc.T("Файл не найден: ") + path);
         var extension = System.IO.Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
-        var isImage = ImageExtensions.Contains(extension);
+        var isImage = ImageExtensions.Contains(extension) || VectorExtensions.Contains(extension);
 
         var arguments = new List<string> { "-v", "error", "-show_format", "-show_streams", "-of", "json" };
         if (isImage) arguments.Add("-count_packets"); // для распознавания анимации
@@ -37,7 +39,7 @@ public sealed record MediaInfo(
 
         var result = await FFmpeg.RunAsync(ffmpeg.FfprobePath, arguments, token);
         if (result.ExitCode != 0)
-            throw new ConversionException("FFprobe не смог прочитать файл:\n" + result.Error.Trim());
+            throw new ConversionException(Loc.T("FFprobe не смог прочитать файл:\n") + result.Error.Trim());
 
         using var json = JsonDocument.Parse(result.Output);
         var streams = new List<StreamInfo>();
@@ -60,7 +62,7 @@ public sealed record MediaInfo(
         var kind = isImage && hasVideo ? MediaKind.Image
             : hasVideo ? MediaKind.Video
             : hasAudio ? MediaKind.Audio
-            : throw new ConversionException("В файле нет видео, аудио или изображения.");
+            : throw new ConversionException(Loc.T("В файле нет видео, аудио или изображения."));
 
         return new MediaInfo(path, kind, Text(format, "format_name"), Number(format, "duration"),
             new FileInfo(path).Length, streams);

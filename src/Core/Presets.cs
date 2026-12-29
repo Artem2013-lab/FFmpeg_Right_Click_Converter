@@ -20,6 +20,10 @@ public sealed record ConversionOptions(string Format)
     public int? Fps { get; init; }
     /// <summary>Профиль совместимости; задаёт кодеки, размер и частоту кадров сам.</summary>
     public string? Profile { get; init; }
+    /// <summary>Ширина результата и фрагмент в секундах — используются при создании GIF из видео.</summary>
+    public int? Width { get; init; }
+    public double? Start { get; init; }
+    public double? End { get; init; }
 }
 
 /// <summary>Готовый набор параметров под устройство. LongSide/ShortSide — рамка, в которую вписывается кадр.</summary>
@@ -57,7 +61,7 @@ public static class Presets
     ];
 
     public static CompatibilityProfile GetProfile(string id) =>
-        Profiles.FirstOrDefault(p => p.Id == id) ?? throw new ConversionException("Неизвестный профиль: " + id);
+        Profiles.FirstOrDefault(p => p.Id == id) ?? throw new ConversionException(Loc.T("Неизвестный профиль: ") + id);
 
     public static bool IsAvailable(CompatibilityProfile profile, FFmpeg ffmpeg) =>
         ffmpeg.Muxers.Contains(Get(profile.Format).Muxer)
@@ -98,7 +102,7 @@ public static class Presets
     ];
 
     public static OutputFormat Get(string id) =>
-        Formats.FirstOrDefault(f => f.Id == id) ?? throw new ConversionException("Неизвестный формат: " + id);
+        Formats.FirstOrDefault(f => f.Id == id) ?? throw new ConversionException(Loc.T("Неизвестный формат: ") + id);
 
     public static bool IsAvailable(OutputFormat format, FFmpeg ffmpeg) =>
         ffmpeg.Muxers.Contains(format.Muxer)
@@ -108,9 +112,12 @@ public static class Presets
     public static IEnumerable<OutputFormat> FormatsFor(MediaInfo media, FFmpeg ffmpeg) =>
         Formats.Where(f => IsAvailable(f, ffmpeg) && media.Kind switch
         {
-            MediaKind.Video => f.Kind == MediaKind.Video || (f.Kind == MediaKind.Audio && media.Audio.Any()),
+            MediaKind.Video => f.Kind == MediaKind.Video || f.Id == "gif" || (f.Kind == MediaKind.Audio && media.Audio.Any()),
+            _ when IsSvg(media) => f.Id == "png",
             _ => f.Kind == media.Kind,
         });
+
+    public static bool IsSvg(MediaInfo media) => media.Path.EndsWith(".svg", StringComparison.OrdinalIgnoreCase);
 
     public static readonly QuickOperation[] Operations =
     [
@@ -120,6 +127,9 @@ public static class Presets
         new("webm", "Конвертировать в WebM", MediaKind.Video, false, "webm"),
         new("vcodec", "Изменить видеокодек…", MediaKind.Video, true),
         new("acodec", "Изменить аудиокодек…", MediaKind.Video, true),
+        new("mov", "Конвертировать в MOV", MediaKind.Video, false, "mov"),
+        new("gif", "Создать GIF", MediaKind.Video, false, "gif"),
+        new("gifsettings", "GIF: выбрать фрагмент…", MediaKind.Video, true, "gif"),
         new("extract", "Извлечь аудио", MediaKind.Video, false),
         new("resize", "Изменить разрешение…", MediaKind.Video, true),
         new("compress", "Сжать видео…", MediaKind.Video, true),
@@ -130,6 +140,7 @@ public static class Presets
         new("to-flac", "Конвертировать в FLAC", MediaKind.Audio, false, "flac"),
         new("to-aac", "Конвертировать в AAC (.m4a)", MediaKind.Audio, false, "m4a"),
         new("to-opus", "Конвертировать в Opus", MediaKind.Audio, false, "opus"),
+        new("to-ogg", "Конвертировать в OGG", MediaKind.Audio, false, "ogg"),
         new("bitrate", "Качество и битрейт…", MediaKind.Audio, true),
         new("asettings", "Дополнительные настройки…", MediaKind.Audio, true),
 
@@ -137,6 +148,7 @@ public static class Presets
         new("png", "Конвертировать в PNG", MediaKind.Image, false, "png"),
         new("webp", "Конвертировать в WEBP", MediaKind.Image, false, "webp"),
         new("bmp", "Конвертировать в BMP", MediaKind.Image, false, "bmp"),
+        new("togif", "Конвертировать в GIF", MediaKind.Image, false, "gif"),
         new("iquality", "Изменить качество…", MediaKind.Image, true),
         new("iresize", "Изменить разрешение…", MediaKind.Image, true),
         new("isettings", "Дополнительные настройки…", MediaKind.Image, true),
@@ -147,13 +159,13 @@ public static class Presets
     {
         var operation = Operations.FirstOrDefault(o => o.Id == operationId);
         if (operation is not null && operation.Kind != media.Kind)
-            throw new ConversionException($"Операция «{operation.Title}» не подходит для этого файла.");
+            throw new ConversionException(Loc.T("Операция «{0}» не подходит для этого файла.", Loc.T(operation.Title)));
 
         if (operationId == "extract")
         {
             // Дорожка копируется без перекодирования в подходящий ей контейнер.
             var codec = media.Audio.FirstOrDefault()?.Codec
-                ?? throw new ConversionException("В этом видео нет звуковой дорожки.");
+                ?? throw new ConversionException(Loc.T("В этом видео нет звуковой дорожки."));
             var target = codec switch
             {
                 "aac" or "alac" => "m4a", "mp3" => "mp3", "opus" => "opus", "vorbis" => "ogg",
@@ -176,6 +188,7 @@ public static class Presets
 
     private static string DefaultFormat(MediaInfo media)
     {
+        if (IsSvg(media)) return "png";
         var extension = Path.GetExtension(media.Path).TrimStart('.').ToLowerInvariant();
         extension = extension switch { "jpeg" => "jpg", "tif" => "tiff", _ => extension };
         var same = Formats.FirstOrDefault(f => f.Id == extension && f.Kind == media.Kind);
@@ -184,5 +197,5 @@ public static class Presets
 
     public static string FirstAvailable(string[] encoders, FFmpeg ffmpeg) =>
         encoders.FirstOrDefault(ffmpeg.Encoders.Contains)
-        ?? throw new ConversionException("В вашей сборке FFmpeg нет нужного кодировщика: " + string.Join(", ", encoders));
+        ?? throw new ConversionException(Loc.T("В вашей сборке FFmpeg нет нужного кодировщика: ") + string.Join(", ", encoders));
 }

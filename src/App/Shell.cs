@@ -21,28 +21,74 @@ public static class Shell
     public static string InstallFolder => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "FFmpegConverter");
 
-    private static (MediaKind Kind, string[] Extensions)[] Groups =>
+    private static (string Name, MediaKind Kind, string[] Extensions)[] Groups =>
     [
-        (MediaKind.Video, MediaInfo.VideoExtensions),
-        (MediaKind.Audio, MediaInfo.AudioExtensions),
-        (MediaKind.Image, MediaInfo.ImageExtensions),
+        ("Video", MediaKind.Video, MediaInfo.VideoExtensions),
+        ("Audio", MediaKind.Audio, MediaInfo.AudioExtensions),
+        ("Image", MediaKind.Image, MediaInfo.ImageExtensions),
+        ("Svg", MediaKind.Image, MediaInfo.VectorExtensions),
     ];
 
-    public static void Install(FFmpeg ffmpeg)
+    private static string InstalledExe => Path.Combine(InstallFolder, "FFmpegConverter.exe");
+
+    public static bool IsInstalled
+    {
+        get
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(UninstallKey);
+            return key is not null && File.Exists(InstalledExe);
+        }
+    }
+
+    public static bool RunsInstalledCopy =>
+        IsInstalled && Environment.ProcessPath is { } current && OutputPath.Same(current, InstalledExe);
+
+    public static void Install(FFmpeg ffmpeg, IReadOnlyCollection<string> disabled)
     {
         var exe = CopyProgram();
-        RemoveMenu();
-
-        foreach (var (kind, extensions) in Groups)
+        WriteMenu(exe, ffmpeg, disabled);
+        using (var uninstall = Registry.CurrentUser.CreateSubKey(UninstallKey))
         {
-            var menu = $"{Verb}.Menu.{kind}";
-            var index = 0;
-            foreach (var operation in Presets.Operations.Where(o => o.Kind == kind))
+            uninstall.SetValue("DisplayName", "FFmpeg Right-Click Converter");
+            uninstall.SetValue("DisplayIcon", exe);
+            uninstall.SetValue("DisplayVersion", typeof(Shell).Assembly.GetName().Version?.ToString(3) ?? "1.0.0");
+            uninstall.SetValue("InstallLocation", InstallFolder);
+            uninstall.SetValue("UninstallString", $"\"{exe}\" --uninstall");
+            uninstall.SetValue("NoModify", 1, RegistryValueKind.DWord);
+            uninstall.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+        }
+        Shortcut.Create(exe);
+        NotifyExplorer();
+    }
+
+    /// <summary>Переписывает только пункты меню уже установленной программы.</summary>
+    public static void RefreshMenu(FFmpeg ffmpeg, IReadOnlyCollection<string> disabled)
+    {
+        // Только сама установленная копия: другая версия могла бы записать пункты, которых та не знает.
+        if (!RunsInstalledCopy) return;
+        WriteMenu(InstalledExe, ffmpeg, disabled);
+        NotifyExplorer();
+    }
+
+    private static void WriteMenu(string exe, FFmpeg ffmpeg, IReadOnlyCollection<string> disabled)
+    {
+        RemoveMenu();
+        foreach (var (name, kind, extensions) in Groups)
+        {
+            var vector = name == "Svg";
+            if (vector && FileHandlers.Unavailable("x.svg", ffmpeg) is not null) continue;
+            // Быстрые пункты только для форматов, которые умеет эта сборка FFmpeg; для SVG — только PNG.
+            var operations = Presets.Operations.Where(o => o.Kind == kind && !disabled.Contains(o.Id)
+                && (!vector || o.Id == "png")
+                && (o.Format is null || Presets.IsAvailable(Presets.Get(o.Format), ffmpeg))).ToList();
+            if (operations.Count == 0) continue;
+
+            var menu = $"{Verb}.Menu.{name}";
+            for (var index = 0; index < operations.Count; index++)
             {
-                // Быстрые пункты только для форматов, которые умеет эта сборка FFmpeg.
-                if (operation.Format is { } format && !Presets.IsAvailable(Presets.Get(format), ffmpeg)) continue;
-                using var key = Registry.CurrentUser.CreateSubKey($@"{Classes}{menu}\shell\{index++:00}_{operation.Id}");
-                key.SetValue("MUIVerb", operation.Title);
+                var operation = operations[index];
+                using var key = Registry.CurrentUser.CreateSubKey($@"{Classes}{menu}\shell\{index:00}_{operation.Id}");
+                key.SetValue("MUIVerb", Loc.T(operation.Title));
                 key.SetValue("MultiSelectModel", "Player");
                 using var command = key.CreateSubKey("command");
                 command.SetValue("", $"\"{exe}\" --op {operation.Id} \"%1\"");
@@ -56,23 +102,12 @@ public static class Shell
                 key.SetValue("MultiSelectModel", "Player");
             }
         }
-
-        using (var uninstall = Registry.CurrentUser.CreateSubKey(UninstallKey))
-        {
-            uninstall.SetValue("DisplayName", "FFmpeg Right-Click Converter");
-            uninstall.SetValue("DisplayIcon", exe);
-            uninstall.SetValue("DisplayVersion", typeof(Shell).Assembly.GetName().Version?.ToString(3) ?? "1.0.0");
-            uninstall.SetValue("InstallLocation", InstallFolder);
-            uninstall.SetValue("UninstallString", $"\"{exe}\" --uninstall");
-            uninstall.SetValue("NoModify", 1, RegistryValueKind.DWord);
-            uninstall.SetValue("NoRepair", 1, RegistryValueKind.DWord);
-        }
-        NotifyExplorer();
     }
 
     public static void Uninstall()
     {
         RemoveMenu();
+        Shortcut.Remove();
         Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, throwOnMissingSubKey: false);
         NotifyExplorer();
 
@@ -106,9 +141,9 @@ public static class Shell
 
     private static void RemoveMenu()
     {
-        foreach (var (kind, extensions) in Groups)
+        foreach (var (name, _, extensions) in Groups)
         {
-            Registry.CurrentUser.DeleteSubKeyTree($"{Classes}{Verb}.Menu.{kind}", throwOnMissingSubKey: false);
+            Registry.CurrentUser.DeleteSubKeyTree($"{Classes}{Verb}.Menu.{name}", throwOnMissingSubKey: false);
             foreach (var extension in extensions)
                 Registry.CurrentUser.DeleteSubKeyTree(VerbKey(extension), throwOnMissingSubKey: false);
         }
@@ -117,10 +152,10 @@ public static class Shell
     private static string CopyProgram()
     {
         var target = Path.Combine(InstallFolder, "FFmpegConverter.exe");
-        var current = Environment.ProcessPath ?? throw new ConversionException("Не удалось определить путь программы.");
+        var current = Environment.ProcessPath ?? throw new ConversionException(Loc.T("Не удалось определить путь программы."));
         if (OutputPath.Same(current, target)) return target;
         if (!Path.GetFileName(current).Equals("FFmpegConverter.exe", StringComparison.OrdinalIgnoreCase))
-            throw new ConversionException("Запустите установку из FFmpegConverter.exe.");
+            throw new ConversionException(Loc.T("Запустите установку из FFmpegConverter.exe."));
 
         Directory.CreateDirectory(InstallFolder);
         // Один exe (автономная сборка) или exe с DLL (обычная сборка).

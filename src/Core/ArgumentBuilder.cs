@@ -8,6 +8,12 @@ public sealed record ConversionPlan(IReadOnlyList<string> Arguments, IReadOnlyLi
     public OutputFormat Format { get; init; } = null!;
     public bool HasVideo { get; init; }
     public bool HasAudio { get; init; }
+    /// <summary>Параметры перед -i (начало и длина фрагмента, размер SVG).</summary>
+    public IReadOnlyList<string> InputOptions { get; init; } = [];
+    /// <summary>Если задан, сначала строится палитра GIF, а она передаётся вторым входом.</summary>
+    public string? PaletteFilter { get; init; }
+    /// <summary>Ожидаемая длительность результата, если она отличается от исходной.</summary>
+    public double? Duration { get; init; }
 }
 
 public static class ArgumentBuilder
@@ -19,14 +25,15 @@ public static class ArgumentBuilder
     {
         var format = Presets.Get(options.Format);
         if (!Presets.IsAvailable(format, ffmpeg))
-            throw new ConversionException($"Ваша сборка FFmpeg не умеет создавать {format.Title}.");
+            throw new ConversionException(Loc.T("Ваша сборка FFmpeg не умеет создавать {0}.", format.Title));
         var maximumCrf = options.Format == "webp" ? 100 : 63; // у WebP это качество 0–100
         if (options.Height is < 16 or > 8640 || options.Fps is < 1 or > 240 || options.Crf < 0 || options.Crf > maximumCrf
             || options.VideoBitrateK is < 50 or > 500_000 || options.AudioBitrateK is < 8 or > 3000)
-            throw new ConversionException("Одно из числовых значений вне допустимых пределов.");
+            throw new ConversionException(Loc.T("Одно из числовых значений вне допустимых пределов."));
 
         var plan = format.Kind switch
         {
+            _ when format.Id == "gif" && media.Kind == MediaKind.Video => Gif.Plan(media, options, ffmpeg),
             MediaKind.Image => BuildImage(media, format, options, ffmpeg),
             MediaKind.Audio => BuildAudio(media, format, options, ffmpeg),
             _ => BuildVideo(media, format, options, ffmpeg),
@@ -36,7 +43,7 @@ public static class ArgumentBuilder
 
     private static ConversionPlan BuildVideo(MediaInfo media, OutputFormat format, ConversionOptions o, FFmpeg ffmpeg)
     {
-        if (media.Kind != MediaKind.Video) throw new ConversionException("Для этого формата нужен видеофайл.");
+        if (media.Kind != MediaKind.Video) throw new ConversionException(Loc.T("Для этого формата нужен видеофайл."));
         var video = media.Video.First();
         var args = new List<string> { "-map", "0:V:0", "-map", "0:a?", "-map_metadata", "0" };
         var warnings = new List<string>();
@@ -44,7 +51,7 @@ public static class ArgumentBuilder
 
         var profile = o.Profile is null ? null : Presets.GetProfile(o.Profile);
         if (profile is not null && profile.Format != format.Id)
-            throw new ConversionException($"Профиль «{profile.Title}» создаёт только {Presets.Get(profile.Format).Title}.");
+            throw new ConversionException(Loc.T("Профиль «{0}» создаёт только {1}.", Loc.T(profile.Title), Presets.Get(profile.Format).Title));
 
         var changesPicture = o.Height is not null || o.Fps is not null;
         var encoder = profile?.VideoEncoder ?? o.VideoCodec;
@@ -53,9 +60,9 @@ public static class ArgumentBuilder
                 ? "copy" : Presets.FirstAvailable(format.VideoEncoders, ffmpeg);
         if (encoder == "copy")
         {
-            if (changesPicture) throw new ConversionException("Нельзя изменить разрешение или частоту кадров при копировании видео.");
+            if (changesPicture) throw new ConversionException(Loc.T("Нельзя изменить разрешение или частоту кадров при копировании видео."));
             if (!CanCopy(format.CopyVideo, video.Codec))
-                throw new ConversionException($"Кодек {video.Codec} нельзя скопировать в {format.Title}.");
+                throw new ConversionException(Loc.T("Кодек {0} нельзя скопировать в {1}.", video.Codec, format.Title));
             args.AddRange(["-c:v", "copy"]);
         }
         else
@@ -79,7 +86,7 @@ public static class ArgumentBuilder
             }
             else if (o.Height is int height)
             {
-                if (height > video.Height) warnings.Add("Увеличение разрешения не добавит деталей, но увеличит файл.");
+                if (height > video.Height) warnings.Add(Loc.T("Увеличение разрешения не добавит деталей, но увеличит файл."));
                 filters.Add($"scale=-2:{height - height % 2}");
             }
             else if (needsEven && (video.Width % 2 != 0 || video.Height % 2 != 0))
@@ -92,10 +99,10 @@ public static class ArgumentBuilder
             {
                 args.AddRange(["-pix_fmt", "yuv420p"]);
                 if (video.PixelFormat is not ("yuv420p" or "yuvj420p" or "nv12" or ""))
-                    warnings.Add($"Цвет {video.PixelFormat} будет преобразован в 8 бит 4:2:0.");
+                    warnings.Add(Loc.T("Цвет {0} будет преобразован в 8 бит 4:2:0.", video.PixelFormat));
             }
             if (video.ColorTransfer is "smpte2084" or "arib-std-b67")
-                warnings.Add("Исходное видео в HDR: после перекодирования цвета могут исказиться.");
+                warnings.Add(Loc.T("Исходное видео в HDR: после перекодирования цвета могут исказиться."));
         }
         var isMovie = format.Id is "mp4" or "mov";
         if (isMovie && (encoder is "libx265" || encoder.StartsWith("hevc_") || (encoder == "copy" && video.Codec == "hevc")))
@@ -108,10 +115,10 @@ public static class ArgumentBuilder
             if (profile is not null)
             {
                 args.AddRange(["-ac", "2", "-ar", "48000"]);
-                if (media.Audio.Any(a => a.Channels > 2)) warnings.Add("Многоканальный звук будет сведён в стерео.");
+                if (media.Audio.Any(a => a.Channels > 2)) warnings.Add(Loc.T("Многоканальный звук будет сведён в стерео."));
             }
         }
-        if (media.Video.Count() > 1) warnings.Add("Будет сохранена только первая видеодорожка.");
+        if (media.Video.Count() > 1) warnings.Add(Loc.T("Будет сохранена только первая видеодорожка."));
         AddSubtitles(args, media, format, warnings);
         if (isMovie) args.AddRange(["-movflags", "+faststart"]);
 
@@ -120,10 +127,10 @@ public static class ArgumentBuilder
 
     private static ConversionPlan BuildAudio(MediaInfo media, OutputFormat format, ConversionOptions o, FFmpeg ffmpeg)
     {
-        if (!media.Audio.Any()) throw new ConversionException("В файле нет звуковой дорожки.");
+        if (!media.Audio.Any()) throw new ConversionException(Loc.T("В файле нет звуковой дорожки."));
         var args = new List<string> { "-map", "0:a:0", "-map_metadata", "0", "-vn" };
         var warnings = new List<string>();
-        if (media.Audio.Count() > 1) warnings.Add("Будет сохранена только первая звуковая дорожка.");
+        if (media.Audio.Count() > 1) warnings.Add(Loc.T("Будет сохранена только первая звуковая дорожка."));
         var reencodes = AddAudio(args, media, format, o, ffmpeg, warnings, firstOnly: true);
         return new ConversionPlan(args, warnings, reencodes) { HasAudio = true };
     }
@@ -138,7 +145,7 @@ public static class ArgumentBuilder
             ? "copy" : Presets.FirstAvailable(format.AudioEncoders, ffmpeg));
         if (encoder == "copy")
         {
-            if (!canCopy) throw new ConversionException($"Звук {sources[0].Codec} нельзя скопировать в {format.Title}.");
+            if (!canCopy) throw new ConversionException(Loc.T("Звук {0} нельзя скопировать в {1}.", sources[0].Codec, format.Title));
             args.AddRange(["-c:a", "copy"]);
             return false;
         }
@@ -163,9 +170,9 @@ public static class ArgumentBuilder
             }
         }
         if (encoder == "pcm_s16le" && sources.Any(a => a.Codec is "pcm_s24le" or "pcm_s32le"))
-            warnings.Add("Разрядность звука будет понижена до 16 бит.");
+            warnings.Add(Loc.T("Разрядность звука будет понижена до 16 бит."));
         if (encoder == "libmp3lame" && sources.Any(a => a.Channels > 2))
-            warnings.Add("Многоканальный звук будет сведён в стерео.");
+            warnings.Add(Loc.T("Многоканальный звук будет сведён в стерео."));
         return !lossless;
     }
 
@@ -186,7 +193,7 @@ public static class ArgumentBuilder
             if (codec is null) { dropped++; continue; }
             args.AddRange(["-map", $"0:{subtitle.Index}", $"-c:s:{index++}", codec]);
         }
-        if (dropped > 0) warnings.Add($"Субтитры ({dropped}) не поддерживаются форматом {format.Title} и будут пропущены.");
+        if (dropped > 0) warnings.Add(Loc.T("Субтитры ({0}) не поддерживаются форматом {1} и будут пропущены.", dropped, format.Title));
         if (format.Id == "mkv") args.AddRange(["-map", "0:t?", "-c:t", "copy"]); // шрифты субтитров
     }
 
@@ -223,7 +230,7 @@ public static class ArgumentBuilder
 
     private static ConversionPlan BuildImage(MediaInfo media, OutputFormat format, ConversionOptions o, FFmpeg ffmpeg)
     {
-        if (media.Kind != MediaKind.Image) throw new ConversionException("Для этого формата нужно изображение.");
+        if (media.Kind != MediaKind.Image) throw new ConversionException(Loc.T("Для этого формата нужно изображение."));
         var image = media.Video.First();
         var warnings = new List<string>();
         var encoder = Presets.FirstAvailable(format.VideoEncoders, ffmpeg);
@@ -235,8 +242,10 @@ public static class ArgumentBuilder
         }
 
         var args = new List<string> { "-map", "0:v:0", "-map_metadata", "0", "-c:v", encoder };
-        var scale = o.Height is int h ? $"scale=-1:{h}:flags=lanczos" : null;
-        if (o.Height > image.Height) warnings.Add("Увеличение разрешения не добавит деталей.");
+        // SVG — векторный: нужный размер задаётся при растеризации, без потери чёткости.
+        var svg = Presets.IsSvg(media);
+        var scale = o.Height is int h && !svg ? $"scale=-1:{h}:flags=lanczos" : null;
+        if (o.Height > image.Height && !svg) warnings.Add(Loc.T("Увеличение разрешения не добавит деталей."));
 
         var mayHaveAlpha = image.PixelFormat.StartsWith("rgba") || image.PixelFormat.StartsWith("bgra")
             || image.PixelFormat.StartsWith("argb") || image.PixelFormat.StartsWith("abgr")
@@ -244,7 +253,7 @@ public static class ArgumentBuilder
             || image.PixelFormat.StartsWith("ya") || image.PixelFormat == "pal8";
         if (mayHaveAlpha && format.Id is "jpg" or "bmp")
         {
-            warnings.Add($"{format.Title} здесь сохраняется без прозрачности: прозрачные области станут белыми.");
+            warnings.Add(Loc.T("{0} здесь сохраняется без прозрачности: прозрачные области станут белыми.", format.Title));
             var filter = "format=rgba,split[a][b];[a]drawbox=c=white:replace=1:t=fill[w];[w][b]overlay=format=auto";
             if (scale is not null) filter += "," + scale;
             args.AddRange(["-vf", filter]);
@@ -273,14 +282,19 @@ public static class ArgumentBuilder
         if (animatedOutput) args.AddRange(["-loop", "0"]);
         else
         {
-            if (media.IsAnimated) warnings.Add("Будет сохранён только первый кадр анимации.");
+            if (media.IsAnimated) warnings.Add(Loc.T("Будет сохранён только первый кадр анимации."));
             args.AddRange(["-frames:v", "1"]);
             if (format.Muxer == "image2") args.AddRange(["-update", "1"]);
         }
         if (media.Path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) || media.Path.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase))
-            warnings.Add("Метаданные фотографии (EXIF) могут не сохраниться.");
+            warnings.Add(Loc.T("Метаданные фотографии (EXIF) могут не сохраниться."));
 
-        return new ConversionPlan(args, warnings, reencodes) { HasVideo = true };
+        return new ConversionPlan(args, warnings, reencodes)
+        {
+            HasVideo = true,
+            InputOptions = svg && o.Height is int height
+                ? ["-height", height.ToString(CultureInfo.InvariantCulture), "-width", "0", "-keep_ar", "1"] : [],
+        };
     }
 
     private static bool CanCopy(string[] allowed, string codec) => allowed.Contains("*") || allowed.Contains(codec);
@@ -288,9 +302,9 @@ public static class ArgumentBuilder
     private static void Require(string[] allowed, string encoder, OutputFormat format, FFmpeg ffmpeg)
     {
         if (!allowed.Contains(encoder))
-            throw new ConversionException($"Кодировщик {encoder} не подходит для формата {format.Title}.");
+            throw new ConversionException(Loc.T("Кодировщик {0} не подходит для формата {1}.", encoder, format.Title));
         if (!ffmpeg.Encoders.Contains(encoder))
-            throw new ConversionException($"Кодировщика {encoder} нет в вашей сборке FFmpeg.");
+            throw new ConversionException(Loc.T("Кодировщика {0} нет в вашей сборке FFmpeg.", encoder));
     }
 
     private static string Pick(Quality quality, string maximum, string high, string balanced, string small) =>

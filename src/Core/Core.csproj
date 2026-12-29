@@ -6,4 +6,7 @@
     <AssemblyName>FFmpegConverter.Core</AssemblyName>
     <RootNamespace>FFmpegConverter</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Lang\*.json" LogicalName="Lang.%(Filename).json" WithCulture="false" />
+  </ItemGroup>
 </Project>

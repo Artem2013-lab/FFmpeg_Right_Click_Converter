@@ -12,7 +12,7 @@ public sealed class Job : INotifyPropertyChanged
     public required MediaInfo Media { get; init; }
     public required ConversionOptions Options { get; set; }
     /// <summary>Запущена пунктом контекстного меню и показывается в окне прогресса.</summary>
-    public bool Quick { get; init; }
+    public bool Quick { get; set; }
     public string? Folder { get; set; }
     public string? CustomName { get; set; }
     public ConversionPlan? Plan { get; set; }
@@ -37,12 +37,12 @@ public sealed class Job : INotifyPropertyChanged
     public string Target => Output.Length == 0 ? "" : "→ " + Path.GetFileName(Output);
     public string Status => State switch
     {
-        JobState.Waiting => PlanError ?? "Ожидает запуска",
-        JobState.Ready => "В очереди",
+        JobState.Waiting => PlanError ?? Loc.T("Ожидает запуска"),
+        JobState.Ready => Loc.T("В очереди"),
         JobState.Running => Stage,
-        JobState.Done => "Готово",
-        JobState.Cancelled => "Отменено",
-        _ => "Ошибка: " + Message.Split('\n')[0],
+        JobState.Done => Loc.T("Готово"),
+        JobState.Cancelled => Loc.T("Отменено"),
+        _ => Loc.T("Ошибка: ") + Message.Split('\n')[0],
     };
 
     public event PropertyChangedEventHandler? PropertyChanged;

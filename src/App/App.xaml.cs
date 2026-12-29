@@ -25,6 +25,9 @@ public partial class App : Application
         };
         try
         {
+            var settings = Settings.Load();
+            Loc.SetLanguage(settings.Language);
+            Appearance.ApplyTransparency(settings);
             if (e.Args is ["--uninstall"])
             {
                 Uninstall();
@@ -39,6 +42,9 @@ public partial class App : Application
                 {
                     _queue = new ConversionQueue();
                     _queue.AddFailed += OnAddFailed;
+                    _queue.Finished += Sounds.Finished;
+                    Sounds.Initialize(_queue.Settings);
+                    Appearance.Apply(_queue.Settings);
                     _ = ListenAsync();
                     Accept(e.Args);
                     return;
@@ -47,7 +53,7 @@ public partial class App : Application
                 _mutex = null;
                 if (await SendAsync(e.Args)) break;
                 if (attempt == 29)
-                    MessageBox.Show("Уже запущенная копия не отвечает. Закройте её и повторите.", Title);
+                    MessageBox.Show(Loc.T("Уже запущенная копия не отвечает. Закройте её и повторите."), Title);
             }
             Shutdown();
         }
@@ -73,11 +79,24 @@ public partial class App : Application
         if (_main is null)
         {
             _main = new MainWindow(_queue!);
-            _main.Closed += (_, _) => _main = null;
+            var window = _main;
+            window.Closed += (_, _) => { if (_main == window) _main = null; };
             _main.Show();
         }
         if (_main.WindowState == WindowState.Minimized) _main.WindowState = WindowState.Normal;
         _main.Activate();
+    }
+
+    /// <summary>После смены языка окна создаются заново; очередь и задачи сохраняются.</summary>
+    public void Reload()
+    {
+        var old = _main;
+        if (old is null) return;
+        _main = null;
+        ShowMain();
+        var main = _main!;
+        old.Close();
+        main.OpenSettings();
     }
 
     private void ShowProgress()
@@ -93,6 +112,7 @@ public partial class App : Application
 
     private void OnAddFailed(string message, bool quick)
     {
+        Sounds.Finished(false);
         if (quick)
         {
             ShowProgress();
@@ -108,12 +128,12 @@ public partial class App : Application
     {
         using var running = new Mutex(false, @"Local\" + Instance, out var notRunning);
         if (!notRunning)
-            MessageBox.Show("Сначала закройте окна FFmpeg Converter.", Title);
-        else if (MessageBox.Show("Удалить FFmpeg Converter и его пункты контекстного меню?\nВаши файлы не затрагиваются.",
+            MessageBox.Show(Loc.T("Сначала закройте окна FFmpeg Converter."), Title);
+        else if (MessageBox.Show(Loc.T("Удалить FFmpeg Converter и его пункты контекстного меню?\nВаши файлы не затрагиваются."),
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
         {
             Shell.Uninstall();
-            MessageBox.Show("Программа удалена.", Title);
+            MessageBox.Show(Loc.T("Программа удалена."), Title);
             Shell.RemoveFilesAfterExit();
         }
         Shutdown();
@@ -165,7 +185,7 @@ public partial class App : Application
     {
         var another = Current.Windows.OfType<Window>().Any(w => w != window && w.IsVisible && w is global::FFmpegConverter.App.MainWindow or ProgressWindow);
         if (another || !queue.IsRunning) return false;
-        if (MessageBox.Show(window, "Идёт конвертация. Отменить её и закрыть?", Title,
+        if (MessageBox.Show(window, Loc.T("Идёт конвертация. Отменить её и закрыть?"), Title,
                 MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
             _ = StopAndCloseAsync(window, queue);
         return true;

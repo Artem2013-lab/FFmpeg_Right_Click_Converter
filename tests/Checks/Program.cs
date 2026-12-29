@@ -11,6 +11,14 @@ void Check(bool ok, string name)
     else { failures.Add(name); Console.WriteLine("FAIL " + name); }
 }
 
+void Refused(Action action, string name)
+{
+    try { action(); Check(false, name); }
+    catch (ConversionException) { Check(true, name); }
+}
+
+// Проверки текстов рассчитаны на русский язык.
+Loc.SetLanguage("ru");
 var ffmpeg = await FFmpeg.LocateAsync(null);
 if (ffmpeg is null) { Console.WriteLine("FFmpeg не найден в PATH."); return 2; }
 Console.WriteLine(ffmpeg.Version);
@@ -210,6 +218,143 @@ try
     }
     Check(!File.Exists(cancelled), "после отмены нет результата");
     Check(!Directory.GetFiles(root, "*.partial*").Any(), "нет временных файлов");
+
+    // ---------- GIF из видео ----------
+    var clip = await Make("ролик.mp4", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=25:duration=6",
+        "-f", "lavfi", "-i", "sine=duration=6", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-shortest");
+    var clipHash = Hash(clip);
+    var clipInfo = await MediaInfo.ProbeAsync(ffmpeg, clip);
+    Check(Presets.FormatsFor(clipInfo, ffmpeg).Any(f => f.Id == "gif"), "GIF доступен для видео");
+    var part = new ConversionOptions("gif") { Start = 1, End = 3, Fps = 10, Width = 320 };
+    var gifFile = await Convert_(clip, part, "gif из фрагмента");
+    if (gifFile is not null)
+    {
+        var details = await MediaInfo.ProbeAsync(ffmpeg, gifFile);
+        Check(details.Video.First() is { Width: 320, Height: 180 }, "ширина GIF");
+        Check(Math.Abs(details.Duration - 2) < 0.25, "длина фрагмента GIF: " + details.Duration);
+        Check(details.Video.First().Frames is >= 18 and <= 22, "число кадров GIF: " + details.Video.First().Frames);
+    }
+    var narrow = await Convert_(clip, new("gif") { Width = 1080 }, "gif без увеличения");
+    if (narrow is not null) Check((await MediaInfo.ProbeAsync(ffmpeg, narrow)).Video.First().Width == 640, "GIF не увеличивает");
+    foreach (var quality in new[] { Quality.Maximum, Quality.Balanced, Quality.Small })
+        await Convert_(clip, part with { Quality = quality }, "gif " + quality);
+    Check(Gif.Plan(clipInfo, part, ffmpeg).Warnings.Count == 0, "короткий GIF без предупреждений");
+    var longClip = clipInfo with { Duration = 600 };
+    Check(Gif.Plan(longClip, new("gif") { Width = 800 }, ffmpeg).Warnings.Count == 2, "предупреждения о длине и размере");
+    Check(Gif.Plan(longClip, part, ffmpeg).Warnings.Count == 0, "обрезка убирает предупреждения");
+    Check(Gif.EstimateBytes(clipInfo, part) < Gif.EstimateBytes(clipInfo, part with { End = 6 }), "оценка растёт с длиной");
+    Check(Converter.EstimateSize(clipInfo, part) == Gif.EstimateBytes(clipInfo, part), "оценка для проверки места");
+    foreach (var bad in new[] { part with { Start = 3, End = 2 }, part with { Start = -1 }, part with { Start = 7 },
+        part with { End = -1 }, part with { Fps = 60 }, part with { Width = -1 } })
+        Refused(() => ArgumentBuilder.Build(clipInfo, bad, ffmpeg), $"неверный фрагмент {bad.Start}-{bad.End} {bad.Fps} {bad.Width}");
+    string[] TempFolders() => Directory.GetDirectories(Path.GetTempPath(), "ffc-gif-*");
+    var before = TempFolders().Length;
+    var measured = await Gif.MeasureAsync(ffmpeg, clipInfo, part, default);
+    Check(gifFile is not null && measured > new FileInfo(gifFile).Length / 3 && measured < new FileInfo(gifFile).Length * 3, "пробная оценка: " + measured);
+    var preview = await Gif.PreviewAsync(ffmpeg, clipInfo, part, default);
+    Check(preview.Count is >= 18 and <= 22 && preview.All(f => f.Length > 100 && f[1] == 'P' && f[2] == 'N'), "кадры предпросмотра: " + preview.Count);
+    Check(TempFolders().Length == before, "временные папки GIF удалены");
+    // Отмена на этапе палитры не оставляет ни палитры, ни результата.
+    var stopped = Path.Combine(root, "отмена.gif");
+    using (var source = new CancellationTokenSource())
+    {
+        await Throws<OperationCanceledException>(() => Converter.ConvertAsync(ffmpeg, clipInfo,
+            ArgumentBuilder.Build(clipInfo, part, ffmpeg), stopped, null, source.Token,
+            stage => { if (stage == ConversionStage.Palette) source.Cancel(); }), "отмена GIF");
+    }
+    Check(!File.Exists(stopped) && !Directory.GetFiles(root, "*.partial*").Any(), "после отмены GIF чисто");
+    Check(Hash(clip) == clipHash, "исходник GIF не изменён");
+
+    // ---------- Меню ----------
+    Check(Presets.Operations.Select(o => o.Id).Distinct().Count() == Presets.Operations.Length, "идентификаторы меню уникальны");
+    Check(Presets.Operations.GroupBy(o => o.Kind).All(g => g.Count() <= 16), "Windows показывает не больше 16 пунктов");
+    foreach (var (id, input) in new[] { ("gif", clip), ("gifsettings", clip), ("mov", clip), ("to-ogg", audio), ("togif", image) })
+    {
+        var details = await MediaInfo.ProbeAsync(ffmpeg, input);
+        await Convert_(input, Presets.OptionsFor(id, details, ffmpeg), "пункт меню " + id);
+    }
+
+    // ---------- SVG и неподдерживаемые файлы ----------
+    var svg = Path.Combine(root, "значок.svg");
+    File.WriteAllText(svg, "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'><rect width='20' height='20' fill='red'/></svg>");
+    if (ffmpeg.Decoders.Contains("librsvg"))
+    {
+        var details = await MediaInfo.ProbeAsync(ffmpeg, svg);
+        Check(details.Kind == MediaKind.Image && Presets.FormatsFor(details, ffmpeg).Select(f => f.Id).SequenceEqual(["png"]), "SVG только в PNG");
+        Check(Presets.OptionsFor(null, details, ffmpeg).Format == "png", "PNG по умолчанию для SVG");
+        var png = await Convert_(svg, new("png"), "svg в png");
+        if (png is not null) Check((await MediaInfo.ProbeAsync(ffmpeg, png)).Video.First() is { Width: 40, Height: 20 }, "размер SVG");
+        var large = await Convert_(svg, new("png") { Height = 200 }, "svg крупнее");
+        if (large is not null) Check((await MediaInfo.ProbeAsync(ffmpeg, large)).Video.First() is { Width: 400, Height: 200 }, "растеризация в нужном размере");
+    }
+    else Console.WriteLine("SKIP SVG: в сборке нет librsvg");
+    Check((FileHandlers.Unavailable(svg, ffmpeg) is null) == ffmpeg.Decoders.Contains("librsvg"), "обработчик SVG");
+    foreach (var name in new[] { "a.docx", "a.PDF", "a.7z", "a.zip" })
+        Check(FileHandlers.Unavailable(name, ffmpeg) is not null, "объяснение для " + name);
+    Check(FileHandlers.Unavailable("a.mp4", ffmpeg) is null, "видео обрабатывается");
+
+    // ---------- Время и темы ----------
+    foreach (var (text, value) in new (string, double?)[] { ("", null), ("90", 90), ("1:30", 90), ("0:01:30.5", 90.5), ("2,5", 2.5) })
+        Check(Timecode.TryParse(text, out var seconds) && seconds == value, "время " + text);
+    foreach (var text in new[] { "a", "-5", "1:99", "1:2:3:4", "1e9", "NaN" })
+        Check(!Timecode.TryParse(text, out _), "неверное время " + text);
+    Check(Timecode.TryParse(Timecode.Format(3725.5), out var again) && again == 3725.5, "время туда и обратно");
+    foreach (var theme in ThemePreset.BuiltIn)
+        Check(theme.IsValid() && ThemePreset.Parse(theme.ToJson()) == theme, "пресет " + theme.Name);
+    foreach (var json in new[] { "{}", "не json", "null", """{"Name":"x","Base":"neon"}""",
+        """{"Name":"x","Base":"dark","Background":"#FFFFFF"}""", """{"Name":"x","Base":"dark","Accent":"red"}""",
+        "{\"Name\":\"" + new string('a', 5000) + "\",\"Base\":\"dark\"}" })
+        Refused(() => ThemePreset.Parse(json), "пресет отклонён: " + json[..Math.Min(30, json.Length)]);
+
+    // ---------- Переводы ----------
+    var repository = new DirectoryInfo(AppContext.BaseDirectory);
+    while (repository is not null && !File.Exists(Path.Combine(repository.FullName, "FFmpegConverter.slnx"))) repository = repository.Parent;
+    Check(repository is not null, "найдены исходники");
+    if (repository is not null)
+    {
+        var russian = new System.Text.RegularExpressions.Regex("[а-яА-ЯёЁ]");
+        var used = new HashSet<string>();
+        var sources = Directory.GetFiles(Path.Combine(repository.FullName, "src"), "*.*", SearchOption.AllDirectories)
+            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}"));
+        foreach (var file in sources)
+        {
+            var text = File.ReadAllText(file);
+            if (file.EndsWith(".cs"))
+                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text, @"Loc\.T\(\s*""((?:[^""\\]|\\.)*)"""))
+                    used.Add(System.Text.RegularExpressions.Regex.Unescape(m.Groups[1].Value));
+            if (file.EndsWith(".xaml"))
+                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text, @"\{l:T '([^']*)'\}"))
+                    used.Add(System.Net.WebUtility.HtmlDecode(m.Groups[1].Value));
+            if (file.EndsWith(".xaml"))
+                Check(!System.Text.RegularExpressions.Regex.IsMatch(text, "(Content|Text|Header|ToolTip|Title)=\"[^\"{]*[а-яА-Я]"), "непереведённый текст в " + Path.GetFileName(file));
+        }
+        used.UnionWith(Presets.Profiles.SelectMany(p => new[] { p.Title, p.Description }));
+        used.UnionWith(Presets.Operations.Select(o => o.Title));
+        used.UnionWith(Presets.Formats.Select(f => f.Title));
+        used.UnionWith(ThemePreset.BuiltIn.Select(p => p.Name));
+        used.RemoveWhere(k => !russian.IsMatch(k));
+        Check(used.Count > 250, "найдено строк: " + used.Count);
+        foreach (var (code, _) in Loc.Languages.Where(l => l.Code != Loc.Source))
+        {
+            var words = Loc.Load(code);
+            foreach (var key in used)
+            {
+                var found = words.TryGetValue(key, out var translation);
+                Check(found, $"{code}: нет перевода «{key}»");
+                if (found) Check(Holes(key) == Holes(translation!), $"{code}: подстановки «{key}»");
+            }
+        }
+        string Holes(string text) => string.Join(",", System.Text.RegularExpressions.Regex.Matches(text, @"\{\d[^}]*\}").Select(m => m.Value).Order());
+    }
+    Check(Loc.Languages.Select(l => l.Code).Order().SequenceEqual(["en", "pl", "ru"]), "три языка");
+    Loc.SetLanguage("en");
+    Check(Loc.T("Отмена") == "Cancel" && Loc.T("Готово: {0} из {1}", 1, 2) == "Done: 1 of 2", "английский");
+    Loc.SetLanguage("auto", "pl");
+    Check(Loc.T("Отмена") == "Anuluj", "язык системы");
+    Loc.SetLanguage("auto", "de");
+    Check(Loc.Current == "en", "неизвестный язык системы — английский");
+    Loc.SetLanguage("ru");
+    Check(Loc.T("Отмена") == "Отмена", "русский без словаря");
 
     foreach (var (path, hash) in originals) Check(Hash(path) == hash, "исходник не изменён: " + Path.GetFileName(path));
 

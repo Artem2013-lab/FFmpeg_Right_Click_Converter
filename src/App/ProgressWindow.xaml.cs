@@ -17,6 +17,7 @@ public partial class ProgressWindow : Window
         InitializeComponent();
         _queue = queue;
         _queue.Changed += Refresh;
+        Appearance.Paint(this);
         _closeTimer.Tick += (_, _) => { _closeTimer.Stop(); Close(); };
         Refresh();
     }
@@ -43,16 +44,16 @@ public partial class ProgressWindow : Window
         var shown = active ?? failed.LastOrDefault() ?? jobs.LastOrDefault();
 
         CounterText.Text = jobs.Count > 1
-            ? $"Файл {Math.Min(jobs.Count, jobs.Count(j => j.State is JobState.Done or JobState.Failed or JobState.Cancelled) + 1)} из {jobs.Count}"
+            ? Loc.T("Файл {0} из {1}", Math.Min(jobs.Count, jobs.Count(j => j.State is JobState.Done or JobState.Failed or JobState.Cancelled) + 1), jobs.Count)
             : "";
-        NameText.Text = shown?.Name ?? (problems.Count > 0 ? "Не удалось выполнить" : "Подготовка…");
+        NameText.Text = shown?.Name ?? (problems.Count > 0 ? Loc.T("Не удалось выполнить") : Loc.T("Подготовка…"));
         NameText.ToolTip = shown?.Media.Path;
 
         ConfirmPanel.Visibility = waiting is null ? Visibility.Collapsed : Visibility.Visible;
         if (waiting is not null)
         {
             var notes = new List<string>();
-            if (waiting.Plan?.Reencodes == true) notes.Add("Файл будет перекодирован с потерями.");
+            if (waiting.Plan?.Reencodes == true) notes.Add(Loc.T("Файл будет перекодирован с потерями."));
             notes.AddRange(waiting.Plan?.Warnings ?? []);
             if (ConversionQueue.MayLackSpace(waiting, out var space)) notes.Add(space);
             ConfirmText.Text = string.Join("\n", notes);
@@ -60,21 +61,23 @@ public partial class ProgressWindow : Window
         }
 
         StageText.Text = running?.Stage
-            ?? (waiting is not null ? "Требуется подтверждение"
-            : !finished ? "Анализ файла"
-            : problems.Count > 0 ? "Завершено с ошибками"
-            : jobs.Count > 0 && jobs.All(j => j.State == JobState.Cancelled) ? "Отменено"
-            : "Готово");
+            ?? (waiting is not null ? Loc.T("Требуется подтверждение")
+            : !finished ? Loc.T("Анализ файла")
+            : problems.Count > 0 ? Loc.T("Завершено с ошибками")
+            : jobs.Count > 0 && jobs.All(j => j.State == JobState.Cancelled) ? Loc.T("Отменено")
+            : Loc.T("Готово"));
         Progress.IsIndeterminate = running?.Indeterminate ?? (!finished && waiting is null);
         Progress.Value = running?.Percent ?? (finished && shown?.State == JobState.Done ? 100 : 0);
         TimingText.Text = running?.Timing
-            ?? (finished && shown?.State == JobState.Done ? $"Сохранено: {shown.Output}" : "");
+            ?? (finished && shown?.State == JobState.Done ? Loc.T("Сохранено: {0}", shown.Output) : "");
 
         ErrorBox.Visibility = problems.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ErrorBox.Text = string.Join("\n\n", problems);
-        OpenMainButton.Visibility = finished && failed.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        // GIF из длинного видео удобнее сначала обрезать в основном окне.
+        var trim = waiting is { Options.Format: "gif", Media.Kind: MediaKind.Video };
+        OpenMainButton.Visibility = trim || finished && failed.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         LogBox.Text = shown?.Log.ToString() ?? "";
-        CancelButton.Content = finished ? "Закрыть" : "Отмена";
+        CancelButton.Content = finished ? Loc.T("Закрыть") : Loc.T("Отмена");
 
         // Само закрывается только после полного успеха (или отмены); ошибка остаётся на экране.
         var close = finished && problems.Count == 0 && jobs.Count > 0;
@@ -111,6 +114,8 @@ public partial class ProgressWindow : Window
 
     private void OpenMain_Click(object sender, RoutedEventArgs e)
     {
+        // Задачи переходят в основное окно и не отменяются вместе с этим.
+        foreach (var job in Jobs) job.Quick = false;
         ((App)Application.Current).ShowMain();
         Close();
     }

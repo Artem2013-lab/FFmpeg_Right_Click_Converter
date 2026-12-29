@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+- GIF from video with start, end, frame rate, width, quality, size estimate, preview and
+  warnings for long or large results.
+- SVG to PNG (needs an FFmpeg build with librsvg).
+- Menu actions: convert to MOV, create GIF, GIF fragment, OGG, image to GIF.
+- Settings window: language, theme, accent colour, appearance presets, Mica, sounds,
+  context menu actions, FFmpeg folder, install and uninstall.
+- Russian, Polish and English interface.
+- Start menu shortcut.
+- File handler interface for adding other file types later (FORMATS.md).
+
+### Changed
+- The "Program" menu was replaced by the Settings button.
+- Notes about the selected conversion are shown directly under the format settings.
+
 ## 1.1.0
 
 ### Added

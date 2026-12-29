@@ -25,28 +25,39 @@ public sealed class ConversionQueue
     public bool IsRunning => _running;
     /// <summary>Сколько файлов из меню ещё читается.</summary>
     public int PendingQuick { get; private set; }
-    public string FfmpegStatus { get; private set; } = "Поиск FFmpeg…";
+    public string FfmpegStatus { get; private set; } = Loc.T("Поиск FFmpeg…");
 
     /// <summary>Что-то изменилось: список, состояние задачи, прогресс или FFmpeg.</summary>
     public event Action? Changed;
     /// <summary>Файл не удалось добавить: (пояснение, запущено ли из меню).</summary>
     public event Action<string, bool>? AddFailed;
 
+    /// <summary>Очередь отработала: true — без ошибок.</summary>
+    public event Action<bool>? Finished;
+
+    public void RecalculateAll()
+    {
+        foreach (var job in Jobs.Where(j => j.State is JobState.Waiting or JobState.Failed or JobState.Cancelled))
+            Recalculate(job);
+        if (FFmpeg is not null) FfmpegStatus = FFmpeg.Version;
+        Changed?.Invoke();
+    }
+
     public Task WhenIdle => _incoming;
 
     public async Task FindFfmpegAsync()
     {
-        FfmpegStatus = "Поиск FFmpeg…";
+        FfmpegStatus = Loc.T("Поиск FFmpeg…");
         Changed?.Invoke();
         try
         {
             FFmpeg = await FFmpeg.LocateAsync(Settings.FfmpegDirectory);
-            FfmpegStatus = FFmpeg?.Version ?? "FFmpeg не найден. Установите: winget install Gyan.FFmpeg";
+            FfmpegStatus = FFmpeg?.Version ?? Loc.T("FFmpeg не найден. Установите: winget install Gyan.FFmpeg");
         }
         catch (Exception e)
         {
             FFmpeg = null;
-            FfmpegStatus = "Ошибка проверки FFmpeg: " + e.Message;
+            FfmpegStatus = Loc.T("Ошибка проверки FFmpeg: ") + e.Message;
         }
         Changed?.Invoke();
     }
@@ -69,12 +80,12 @@ public sealed class ConversionQueue
             try
             {
                 if (FFmpeg is null)
-                    throw new ConversionException("FFmpeg не найден. Установите его (winget install Gyan.FFmpeg) "
-                        + "или укажите папку в основном окне: «Программа» → «Папка FFmpeg».");
+                    throw new ConversionException(Loc.T("FFmpeg не найден. Установите его (winget install Gyan.FFmpeg) или укажите папку: «Настройки» → «Папка FFmpeg…»."));
+                if (FileHandlers.Unavailable(file, FFmpeg) is { } reason) throw new ConversionException(reason);
                 var media = await MediaInfo.ProbeAsync(FFmpeg, file);
                 var job = new Job { Media = media, Quick = quick, Options = Presets.OptionsFor(operationId, media, FFmpeg) };
                 Recalculate(job);
-                if (job.Plan is null && quick) throw new ConversionException(job.PlanError ?? "Настройки некорректны.");
+                if (job.Plan is null && quick) throw new ConversionException(job.PlanError ?? Loc.T("Настройки некорректны."));
                 Jobs.Add(job);
 
                 // Быстрый пункт стартует сам, если терять нечего; иначе ждёт подтверждения.
@@ -117,7 +128,7 @@ public sealed class ConversionQueue
         var needed = Converter.EstimateSize(job.Media, job.Options);
         var free = job.Output.Length == 0 ? null : Converter.FreeSpace(job.Output);
         warning = free < needed
-            ? $"Может не хватить места: нужно около {needed >> 20} МБ, свободно {free >> 20} МБ." : "";
+            ? Loc.T("Может не хватить места: нужно около {0} МБ, свободно {1} МБ.", needed >> 20, free >> 20) : "";
         return free < needed;
     }
 
@@ -156,14 +167,20 @@ public sealed class ConversionQueue
     private async Task RunAllAsync()
     {
         _running = true;
+        int done = 0, failed = 0;
         try
         {
             while (Jobs.FirstOrDefault(j => j.State == JobState.Ready) is { } job)
+            {
                 await RunAsync(job);
+                if (job.State == JobState.Done) done++;
+                if (job.State == JobState.Failed) failed++;
+            }
         }
         finally
         {
             _running = false;
+            if (done + failed > 0) Finished?.Invoke(failed == 0);
             Changed?.Invoke();
         }
     }
@@ -176,7 +193,7 @@ public sealed class ConversionQueue
         job.Log.Clear();
         job.Timing = "";
         job.Indeterminate = true;
-        job.Stage = "Подготовка";
+        job.Stage = Loc.T("Подготовка");
         job.State = JobState.Running;
         Changed?.Invoke();
         var clock = Stopwatch.StartNew();
@@ -184,7 +201,7 @@ public sealed class ConversionQueue
         {
             if (job.State != JobState.Running) return;
             job.Indeterminate = p.Fraction is null;
-            job.Timing = $"прошло {Time(p.Elapsed)}" + (p.Remaining is { } left ? $" · осталось около {Time(left)}" : "");
+            job.Timing = Loc.T("прошло {0}", Time(p.Elapsed)) + (p.Remaining is { } left ? Loc.T(" · осталось около {0}", Time(left)) : "");
             if (p.Fraction is double f) job.Percent = f * 100;
             job.Changed();
             Changed?.Invoke();
@@ -193,15 +210,17 @@ public sealed class ConversionQueue
         {
             // Имя могли занять, пока задача ждала: подбирается новое, ничего не перезаписывается.
             if (File.Exists(job.Output)) Recalculate(job);
-            var plan = job.Plan ?? throw new ConversionException(job.PlanError ?? "Настройки некорректны.");
+            var plan = job.Plan ?? throw new ConversionException(job.PlanError ?? Loc.T("Настройки некорректны."));
             await Converter.ConvertAsync(FFmpeg!, job.Media, plan, job.Output, progress, cancellation.Token,
                 stage =>
                 {
+                    job.Indeterminate = stage == ConversionStage.Palette;
                     job.Stage = stage switch
                     {
-                        ConversionStage.Converting => plan.Reencodes ? "Конвертация" : "Копирование без перекодирования",
-                        ConversionStage.Verifying => "Проверка результата",
-                        _ => "Сохранение",
+                        ConversionStage.Palette => Loc.T("Подбор палитры GIF"),
+                        ConversionStage.Converting => plan.Reencodes ? Loc.T("Конвертация") : Loc.T("Копирование без перекодирования"),
+                        ConversionStage.Verifying => Loc.T("Проверка результата"),
+                        _ => Loc.T("Сохранение"),
                     };
                     job.Changed();
                     Changed?.Invoke();
@@ -209,7 +228,7 @@ public sealed class ConversionQueue
                 line => job.Log.AppendLine(line));
             job.Percent = 100;
             job.Indeterminate = false;
-            job.Timing = $"за {Time(clock.Elapsed)}";
+            job.Timing = Loc.T("за {0}", Time(clock.Elapsed));
             job.Message = job.Output;
             job.State = JobState.Done;
         }
