@@ -310,6 +310,25 @@ try
     var repository = new DirectoryInfo(AppContext.BaseDirectory);
     while (repository is not null && !File.Exists(Path.Combine(repository.FullName, "FFmpegConverter.slnx"))) repository = repository.Parent;
     Check(repository is not null, "найдены исходники");
+
+    // Ни один исходный файл не должен быть скрыт .gitignore: иначе он есть у автора, но не в CI.
+    if (repository is not null && Directory.Exists(Path.Combine(repository.FullName, ".git")))
+    {
+        var git = new System.Diagnostics.ProcessStartInfo("git") { RedirectStandardOutput = true, UseShellExecute = false };
+        // ignorecase=true — как в Windows, чтобы ошибка ловилась на любой системе
+        foreach (var argument in new[] { "-C", repository.FullName, "-c", "core.ignorecase=true", "-c", "core.quotepath=false",
+                     "ls-files", "--others", "--ignored", "--exclude-standard", "--", "src", "tests", "tools" })
+            git.ArgumentList.Add(argument);
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(git)!;
+            var hidden = process.StandardOutput.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Where(f => !f.Split('/').Any(part => part is "bin" or "obj")).ToList();
+            process.WaitForExit();
+            Check(process.ExitCode == 0 && hidden.Count == 0, "исходники скрыты .gitignore: " + string.Join(", ", hidden));
+        }
+        catch (System.ComponentModel.Win32Exception) { Console.WriteLine("SKIP .gitignore: git не найден"); }
+    }
     if (repository is not null)
     {
         var russian = new System.Text.RegularExpressions.Regex("[а-яА-ЯёЁ]");

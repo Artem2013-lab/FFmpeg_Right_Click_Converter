@@ -129,7 +129,7 @@ standard .NET behaviour.
 ## Verifying a download
 
 ```powershell
-Get-FileHash .\FFmpegConverter-1.2.0-win-x64.zip -Algorithm SHA256
+Get-FileHash .\FFmpegConverter-1.2.1-win-x64.zip -Algorithm SHA256
 ```
 
 Compare with `SHA256SUMS.txt` from the same release. This detects a damaged or swapped
@@ -137,7 +137,7 @@ file, but not a compromised repository. For public repositories the release work
 records a GitHub build provenance attestation:
 
 ```
-gh attestation verify FFmpegConverter-1.2.0-win-x64.zip --repo Artem2013-lab/FFmpeg_Right_Click_Converter
+gh attestation verify FFmpegConverter-1.2.1-win-x64.zip --repo Artem2013-lab/FFmpeg_Right_Click_Converter
 ```
 
 Neither is a code signature or an independent security audit.

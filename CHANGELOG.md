@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.1
+
+### Fixed
+- The 1.2.0 source tree was missing the new files in `src/App`, so it could not be built:
+  the `app/` rule in `.gitignore` also matched `src/App` on Windows. The release workflow
+  for v1.2.0 failed, so it produced no packages.
+
 ## 1.2.0
 
 ### Added
