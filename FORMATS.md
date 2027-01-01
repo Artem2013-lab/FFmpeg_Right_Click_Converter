@@ -1,48 +1,57 @@
-# Formats: what is supported and what is not
+# Formats, tools and limits
 
-## Supported through FFmpeg
+## Media — FFmpeg (required for media)
 
-Video, audio, raster images, GIF and SVG input (see the table in [README.md](README.md)).
-The result depends on the FFmpeg build. SVG needs librsvg: the BtbN builds include it, the
-gyan.dev builds 9.1 (essentials and full) do not. SVG files are only converted to PNG.
-ImageMagick is not needed for any of this.
+Video, audio, raster images and GIF, as listed in [README.md](README.md). The result depends on
+your FFmpeg build. Install: `winget install Gyan.FFmpeg`, or see https://ffmpeg.org/download.html
 
-## Not supported: documents and archives
+## Images — Inkscape
 
-FFmpeg cannot convert them. `FileHandlers.cs` recognises these extensions and explains
-this to the user. No LibreOffice or 7-Zip code is included.
+Install from https://inkscape.org/release/
 
-### Documents (PDF, DOCX, XLSX, PPTX, ODT, ODS, TXT) with LibreOffice
+- **SVG → PNG**: Inkscape when found (width can be chosen in the program), otherwise FFmpeg
+  if it includes librsvg (BtbN builds do, gyan.dev builds do not).
+- **PNG/JPG → SVG**: bitmap tracing with Inkscape **1.4 or newer**. Options: number of colours,
+  speckle removal, smoothing, background removal. The result is an approximation built from
+  outlines; it suits logos and drawings, not photographs.
 
-- Possible: run a user-installed LibreOffice without a window (`soffice --headless
-  --convert-to`). It would stay optional and would not be shipped with this program.
-- License: mainly MPL 2.0 (new contributions also LGPLv3+). Starting a separately
-  installed program does not change the license of this project.
-- Realistic direction: office documents and text **to PDF**. Layout can differ from
-  Microsoft Office, especially with missing fonts.
-- Not realistic: PDF to an editable DOCX/XLSX with preserved layout.
-- Risks: a document is untrusted input to a very large parser. LibreOffice publishes
-  security advisories regularly, including macro execution and file creation through
-  crafted documents. A safe integration needs a separate clean profile with macros and
-  external links disabled, a time limit, output to a temporary folder, a minimum
-  version check and real tests with hostile files.
-- Decision: **postponed**. It is a feature of its own, not a small addition.
+## Documents — LibreOffice
 
-### Archives (ZIP, 7Z, TAR, RAR) with 7-Zip
+Install from https://www.libreoffice.org/download/download-libreoffice/
 
-- Possible: run a user-installed `7z.exe` to repack archives.
-- License: GNU LGPL, parts BSD, and the unRAR restriction: RAR code may not be used to
-  recreate the RAR compression algorithm. RAR could only be **extracted**, not created.
-- Risks: path traversal and symbolic links during extraction (7-Zip had such
-  vulnerabilities in 2025, fixed in 25.00 and 25.01), archive bombs that fill the disk,
-  passwords, name collisions.
-- ZIP and TAR could be done with the .NET libraries without any new dependency, but still
-  need the same checks of every entry path, size and link.
-- Decision: **postponed**. "Converting" an archive means extracting all of it, and doing
-  that safely is more work than the feature is worth here.
+| Input | Output |
+|---|---|
+| DOCX, DOC, ODT, RTF, TXT | PDF, DOCX, ODT, RTF, TXT (except the input's own format) |
+| PDF | DOCX (layout kept as text frames), TXT (text layer only) |
+| XLSX, XLS, ODS | PDF, XLSX, ODS (except the input's own format) |
+| PPTX, PPT, ODP | PDF, PPTX, ODP (except the input's own format) |
 
-## If this is added later
+Limits:
 
-Add an `IFileHandler` for the file type with its own tool detection and conversion, keep
-the tool optional, pass arguments only through `ProcessStartInfo.ArgumentList`, never
-overwrite existing files and add tests with hostile input.
+- **From PDF, formatting is lost or changed.** DOCX consists of positioned text frames; TXT is
+  read line by line by position, so columns and tables are flattened. No text recognition (OCR).
+- Old formats (DOC, XLS, PPT) are read but not written.
+- Layout can differ from Microsoft Office, especially with missing fonts.
+- Converting a spreadsheet to PDF follows its print settings, so wide sheets span several pages.
+- Password-protected documents are not supported.
+- TXT may be UTF-8, UTF-16 with a byte order mark, Windows-1251 or the system ANSI code page.
+  The encoding is guessed; files up to 20 MB.
+
+## Archives — 7-Zip
+
+Install from https://www.7-zip.org/download.html (**26.02 or newer**).
+
+The only operation is **repacking**: ZIP, 7Z, RAR, TAR, GZ, BZ2, XZ, WIM, ISO, TGZ, TBZ2, TXZ
+into 7Z, ZIP or TAR. The archive is unpacked into a temporary folder, packed again, tested, and
+the temporary files are removed. The original is only read.
+
+Limits:
+
+- **RAR cannot be created.**
+- A password-protected archive keeps the same password in the new one (7Z: contents and names;
+  ZIP: AES-256, Latin characters only). TAR cannot hold a password.
+- Archives containing symbolic or hard links are refused (this includes many Linux software
+  archives), as are unsafe or clashing names, including names differing only in case.
+- `.tar.gz`, `.tar.bz2`, `.tar.xz` are unpacked in one action.
+- Timestamps are kept where the formats allow; Unix permissions and NTFS streams are not.
+- Multi-volume archives: open the first volume. This is not covered by automated tests.

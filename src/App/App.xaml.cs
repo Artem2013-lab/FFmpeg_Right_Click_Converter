@@ -14,20 +14,33 @@ public partial class App : Application
     private ConversionQueue? _queue;
     private MainWindow? _main;
     private ProgressWindow? _progress;
+    private InfoWindow? _info;
+    private readonly Queue<string> _gifFiles = new();
+    private bool _gifOpen;
+    private bool _showingError;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
         DispatcherUnhandledException += (_, args) =>
         {
-            MessageBox.Show(args.Exception.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error);
+            Log.Error("Необработанная ошибка интерфейса", args.Exception);
             args.Handled = true;
+            // Повторяющаяся ошибка таймера не должна открывать бесконечную стопку окон.
+            if (_showingError) return;
+            _showingError = true;
+            MessageBox.Show(args.Exception.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error);
+            _showingError = false;
         };
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+            Log.Error("Аварийное завершение", args.ExceptionObject as Exception);
+        TaskScheduler.UnobservedTaskException += (_, args) => Log.Error("Ошибка фоновой задачи", args.Exception);
         try
         {
             var settings = Settings.Load();
             Loc.SetLanguage(settings.Language);
             Appearance.ApplyTransparency(settings);
+            Log.Info($"Запуск {typeof(App).Assembly.GetName().Version?.ToString(3)}, {Environment.OSVersion}");
             if (e.Args is ["--uninstall"])
             {
                 Uninstall();
@@ -43,9 +56,17 @@ public partial class App : Application
                     _queue = new ConversionQueue();
                     _queue.AddFailed += OnAddFailed;
                     _queue.Finished += Sounds.Finished;
+                    _queue.AskPassword = (name, message) =>
+                        Dialogs.Password((Window?)_progress ?? _main, name, message);
                     Sounds.Initialize(_queue.Settings);
                     Appearance.Apply(_queue.Settings);
                     _ = ListenAsync();
+                    var temporary = settings.TempFolder;
+                    _ = Task.Run(() =>
+                    {
+                        Workspace.Root = temporary;
+                        Workspace.RemoveStale(TimeSpan.FromDays(1));
+                    });
                     Accept(e.Args);
                     return;
                 }
@@ -59,6 +80,7 @@ public partial class App : Application
         }
         catch (Exception error)
         {
+            Log.Error("Ошибка запуска", error);
             MessageBox.Show(error.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
@@ -68,10 +90,78 @@ public partial class App : Application
     private void Accept(string[] args)
     {
         var (operationId, files) = args is ["--op", var id, .. var rest] ? (id, rest) : (null, args);
-        var quick = Presets.Operations.Any(o => o.Id == operationId && !o.OpensSettings) && files.Length > 0;
+        if (files.Length > 0 && operationId == FileHandlers.Info.Id)
+        {
+            ShowInfo(files);
+            return;
+        }
+        if (files.Length > 0 && operationId == "gifsettings")
+        {
+            foreach (var file in files) _gifFiles.Enqueue(file);
+            _ = ShowGifWindowsAsync();
+            return;
+        }
+        var quick = files.Length > 0 && (Presets.Operations.Any(o => o.Id == operationId && !o.OpensSettings)
+            || FileHandlers.Operation(operationId) is not null);
         if (quick) ShowProgress();
         else ShowMain();
         _queue!.Add(operationId, files, quick);
+    }
+
+    public void ShowInfo(string[] files)
+    {
+        if (_info is null)
+        {
+            _info = new InfoWindow(_queue!);
+            _info.Closed += (_, _) => _info = null;
+            _info.Show();
+        }
+        _info.Activate();
+        _info.Add(files);
+    }
+
+    // Окна выбора фрагмента открываются по одному, даже если в Проводнике выбрано много видео.
+    private async Task ShowGifWindowsAsync()
+    {
+        if (_gifOpen) return;
+        _gifOpen = true;
+        // Пока идёт подготовка, окон ещё нет: приложение не должно завершиться.
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        try
+        {
+            while (_gifFiles.TryDequeue(out var file))
+            {
+                try
+                {
+                    await _queue!.ToolsReady;
+                    var ffmpeg = _queue.FFmpeg ?? throw new ConversionException(
+                        Loc.T("FFmpeg не найден. Установите его (winget install Gyan.FFmpeg) или укажите папку: «Настройки» → «Инструменты»."));
+                    var media = await MediaInfo.ProbeAsync(ffmpeg, file);
+                    if (media.Kind != MediaKind.Video) throw new ConversionException(Loc.T("Для этого формата нужен видеофайл."));
+                    var window = new GifWindow(ffmpeg, media);
+                    var closed = new TaskCompletionSource();
+                    window.Closed += (_, _) => closed.SetResult();
+                    window.Show();
+                    window.Activate();
+                    await closed.Task;
+                    if (window.Result is not { } options) continue;
+                    ShowProgress();
+                    _queue.AddPrepared(new Job { Media = media, Options = options, Quick = true });
+                }
+                catch (Exception error)
+                {
+                    Log.Error("GIF: " + file, error);
+                    MessageBox.Show(System.IO.Path.GetFileName(file) + "\n" + error.Message, Title,
+                        MessageBoxButton.OK, MessageBoxImage.Error);
+                }
+            }
+        }
+        finally
+        {
+            _gifOpen = false;
+            ShutdownMode = ShutdownMode.OnLastWindowClose;
+            if (!Windows.OfType<Window>().Any(w => w.IsVisible)) Shutdown();
+        }
     }
 
     public void ShowMain()
@@ -88,7 +178,7 @@ public partial class App : Application
     }
 
     /// <summary>После смены языка окна создаются заново; очередь и задачи сохраняются.</summary>
-    public void Reload()
+    public void Reload(bool openSettings = true)
     {
         var old = _main;
         if (old is null) return;
@@ -96,7 +186,7 @@ public partial class App : Application
         ShowMain();
         var main = _main!;
         old.Close();
-        main.OpenSettings();
+        if (openSettings) Dispatcher.BeginInvoke(main.OpenSettings);
     }
 
     private void ShowProgress()
@@ -132,7 +222,9 @@ public partial class App : Application
         else if (MessageBox.Show(Loc.T("Удалить FFmpeg Converter и его пункты контекстного меню?\nВаши файлы не затрагиваются."),
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
         {
-            Shell.Uninstall();
+            var settings = MessageBox.Show(Loc.T("Удалить также настройки и пресеты оформления программы?"),
+                Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+            Shell.Uninstall(settings);
             MessageBox.Show(Loc.T("Программа удалена."), Title);
             Shell.RemoveFilesAfterExit();
         }
@@ -168,10 +260,19 @@ public partial class App : Application
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 var line = await reader.ReadLineAsync(timeout.Token);
                 if (line is not null && JsonSerializer.Deserialize<string[]>(line) is { } args)
-                    Accept(args);
+                {
+                    // Ошибка обработки одного запроса не должна останавливать приём следующих.
+                    try { Accept(args); }
+                    catch (Exception error)
+                    {
+                        Log.Error("Не удалось обработать запрос из Проводника", error);
+                        MessageBox.Show(error.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error);
+                    }
+                }
             }
             catch (Exception error) when (error is IOException or JsonException or OperationCanceledException)
             {
+                Log.Error("Повреждённое сообщение от второй копии", error);
                 await Task.Delay(100); // повреждённое сообщение не должно останавливать приём следующих
             }
         }

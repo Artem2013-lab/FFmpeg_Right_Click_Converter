@@ -107,6 +107,7 @@ public static class Converter
         // Только для показа пользователю: процесс получает аргументы списком, а не этой строкой.
         void Log(List<string> list) =>
             log?.Invoke("ffmpeg " + string.Join(' ', list.Select(a => a.Contains(' ') ? $"\"{a}\"" : a)));
+        FFmpegConverter.Log.Info("Конвертация: " + FFmpegConverter.Log.Command(ffmpeg.FfmpegPath, arguments));
         try
         {
             if (palette is not null)
@@ -173,9 +174,12 @@ public static class Converter
         {
             process.Kill(entireProcessTree: true);
             await process.WaitForExitAsync(CancellationToken.None);
+            await errorTask;
             throw;
         }
         foreach (var line in errors) log?.Invoke(line);
+        if (process.ExitCode != 0)
+            FFmpegConverter.Log.Error($"ffmpeg: код {process.ExitCode}. " + string.Join(" | ", errors));
         if (process.ExitCode != 0)
             throw new ConversionException(Loc.T("FFmpeg завершился с ошибкой:\n") + string.Join('\n', errors));
     }

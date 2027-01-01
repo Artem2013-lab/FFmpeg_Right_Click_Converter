@@ -15,7 +15,29 @@ public sealed class ConversionQueue
 
     public ConversionQueue()
     {
-        _incoming = FindFfmpegAsync();
+        Workspace.Root = Settings.TempFolder;
+        ToolsReady = _incoming = FindToolsAsync();
+    }
+
+    /// <summary>Первый поиск инструментов.</summary>
+    public Task ToolsReady { get; }
+
+    private readonly Dictionary<ToolId, ToolStatus> _tools = [];
+
+    public IReadOnlyDictionary<ToolId, ToolStatus> Tools => _tools;
+    /// <summary>Спрашивает пароль архива: (имя, пояснение) → пароль или null.</summary>
+    public Func<string, string, string?>? AskPassword { get; set; }
+
+    /// <summary>Заново ищет все инструменты с учётом путей из настроек.</summary>
+    public async Task FindToolsAsync()
+    {
+        await FindFfmpegAsync();
+        var found = await Task.WhenAll(
+            ExternalTools.LocateAsync(ToolId.LibreOffice, Settings.LibreOfficePath),
+            ExternalTools.LocateAsync(ToolId.SevenZip, Settings.SevenZipPath),
+            ExternalTools.LocateAsync(ToolId.Inkscape, Settings.InkscapePath));
+        foreach (var tool in found) _tools[tool.Id] = tool;
+        Changed?.Invoke();
     }
 
     public ObservableCollection<Job> Jobs { get; } = [];
@@ -37,7 +59,7 @@ public sealed class ConversionQueue
 
     public void RecalculateAll()
     {
-        foreach (var job in Jobs.Where(j => j.State is JobState.Waiting or JobState.Failed or JobState.Cancelled))
+        foreach (var job in Jobs.Where(j => j.Media is not null && j.Editable))
             Recalculate(job);
         if (FFmpeg is not null) FfmpegStatus = FFmpeg.Version;
         Changed?.Invoke();
@@ -70,6 +92,14 @@ public sealed class ConversionQueue
         Changed?.Invoke();
     }
 
+    /// <summary>Задача с уже выбранными параметрами (окно фрагмента GIF, векторизация из главного окна).</summary>
+    public void AddPrepared(Job job)
+    {
+        Jobs.Add(job);
+        if (job.Media is not null) Recalculate(job);
+        Start(job);
+    }
+
     private async Task AddAsync(Task previous, string? operationId, string[] files, bool quick)
     {
         await previous;
@@ -79,9 +109,16 @@ public sealed class ConversionQueue
         {
             try
             {
+                if (CreateToolJob(operationId, file, quick) is { } toolJob)
+                {
+                    Jobs.Add(toolJob);
+                    if (quick) Start(toolJob); // исходный файл не меняется и ничего не перезаписывается
+                    continue;
+                }
                 if (FFmpeg is null)
-                    throw new ConversionException(Loc.T("FFmpeg не найден. Установите его (winget install Gyan.FFmpeg) или укажите папку: «Настройки» → «Папка FFmpeg…»."));
-                if (FileHandlers.Unavailable(file, FFmpeg) is { } reason) throw new ConversionException(reason);
+                    throw new ConversionException(Loc.T("FFmpeg не найден. Установите его (winget install Gyan.FFmpeg) или укажите папку: «Настройки» → «Инструменты»."));
+                if (FileHandlers.Extension(file) == "svg" && FileHandlers.SvgUnavailable(FFmpeg, null) is { } reason)
+                    throw new ConversionException(reason);
                 var media = await MediaInfo.ProbeAsync(FFmpeg, file);
                 var job = new Job { Media = media, Quick = quick, Options = Presets.OptionsFor(operationId, media, FFmpeg) };
                 Recalculate(job);
@@ -95,6 +132,7 @@ public sealed class ConversionQueue
             }
             catch (Exception e)
             {
+                Log.Error("Не удалось добавить " + file, e);
                 AddFailed?.Invoke($"{Path.GetFileName(file)}\n{e.Message}", quick);
             }
             finally
@@ -105,13 +143,35 @@ public sealed class ConversionQueue
         }
     }
 
+    /// <summary>null — файл обрабатывает FFmpeg.</summary>
+    private Job? CreateToolJob(string? operationId, string file, bool quick)
+    {
+        var operation = FileHandlers.Operation(operationId);
+        IFileHandler? handler;
+        if (operation is not null) handler = FileHandlers.For(operation);
+        else if (operationId is not null) return null;
+        else
+        {
+            handler = FileHandlers.Find(file);
+            // SVG: Inkscape, если он есть; иначе FFmpeg с librsvg.
+            if (handler?.Category == FileCategory.Svg && _tools.GetValueOrDefault(ToolId.Inkscape)?.Found != true)
+                return null;
+        }
+        if (handler is null) return null;
+        var operations = handler.OperationsFor(file);
+        if (operation is not null && operations.All(o => o.Id != operation.Id) || operations.Count == 0)
+            throw new ConversionException(Loc.T("Операция не подходит для этого файла."));
+        return new Job { Task = new ToolTask(operation?.Id ?? operations[0].Id, [Path.GetFullPath(file)]), Handler = handler, Quick = quick };
+    }
+
     public void Recalculate(Job job)
     {
         job.PlanError = null;
+        if (job.Media is null) { job.Changed(); return; }
         try
         {
             job.Plan = ArgumentBuilder.Build(job.Media, job.Options, FFmpeg!);
-            var reserved = Jobs.Where(j => j != job && j.State != JobState.Done).Select(j => j.Output).Where(o => o.Length > 0);
+            var reserved = Jobs.Where(j => j != job && j.State != JobState.Done && j.Media is not null).Select(j => j.Output).Where(o => o.Length > 0);
             job.Output = OutputPath.Suggest(job.Media.Path, job.Folder, job.CustomName, job.Options.Format, reserved);
         }
         catch (Exception e) when (e is ConversionException or ArgumentException or IOException)
@@ -125,6 +185,7 @@ public sealed class ConversionQueue
 
     public static bool MayLackSpace(Job job, out string warning)
     {
+        if (job.Media is null) { warning = ""; return false; }
         var needed = Converter.EstimateSize(job.Media, job.Options);
         var free = job.Output.Length == 0 ? null : Converter.FreeSpace(job.Output);
         warning = free < needed
@@ -208,10 +269,20 @@ public sealed class ConversionQueue
         });
         try
         {
+            if (job.Task is not null)
+            {
+                await RunToolAsync(job, cancellation.Token);
+                job.Percent = 100;
+                job.Indeterminate = false;
+                job.Timing = Loc.T("за {0}", Time(clock.Elapsed));
+                job.Message = job.Output;
+                job.State = JobState.Done;
+                return;
+            }
             // Имя могли занять, пока задача ждала: подбирается новое, ничего не перезаписывается.
             if (File.Exists(job.Output)) Recalculate(job);
             var plan = job.Plan ?? throw new ConversionException(job.PlanError ?? Loc.T("Настройки некорректны."));
-            await Converter.ConvertAsync(FFmpeg!, job.Media, plan, job.Output, progress, cancellation.Token,
+            await Converter.ConvertAsync(FFmpeg!, job.Media!, plan, job.Output, progress, cancellation.Token,
                 stage =>
                 {
                     job.Indeterminate = stage == ConversionStage.Palette;
@@ -239,6 +310,7 @@ public sealed class ConversionQueue
         }
         catch (Exception e)
         {
+            Log.Error("Задача не выполнена: " + job.SourcePath, e);
             job.Message = e.Message;
             job.Log.AppendLine(e.Message);
             job.State = JobState.Failed;
@@ -249,6 +321,43 @@ public sealed class ConversionQueue
             _current = null;
             Current = null;
             Changed?.Invoke();
+        }
+    }
+
+    private async Task RunToolAsync(Job job, CancellationToken token)
+    {
+        var handler = job.Handler!;
+        var tool = _tools.GetValueOrDefault(handler.Tool);
+        if (tool?.Found != true)
+            throw new ConversionException(Loc.T("{0} не найден. Откройте «Настройки» → «Инструменты».", ExternalTools.Info(handler.Tool).Name));
+        job.Stage = Loc.T("Конвертация");
+        job.Indeterminate = true; // LibreOffice и Inkscape не сообщают проценты
+        job.Percent = 0;
+        Changed?.Invoke();
+        var progress = new Progress<double>(value =>
+        {
+            if (job.State != JobState.Running) return;
+            job.Indeterminate = false;
+            job.Percent = value * 100;
+            Changed?.Invoke();
+        });
+        var task = job.Task!;
+        while (true)
+        {
+            try
+            {
+                // Копирование и удаление больших файлов не должно выполняться в потоке интерфейса.
+                var current = task;
+                job.Output = await System.Threading.Tasks.Task.Run(() => handler.RunAsync(tool, current, progress, token), token);
+                return;
+            }
+            catch (PasswordRequiredException e)
+            {
+                // Пароль живёт только в этой переменной и не сохраняется вместе с задачей.
+                var password = AskPassword?.Invoke(job.Name, e.Message);
+                if (string.IsNullOrEmpty(password)) throw new OperationCanceledException();
+                task = task with { Password = password };
+            }
         }
     }
 

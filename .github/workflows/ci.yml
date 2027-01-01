@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'feature/**']
 
 permissions:
   contents: read
@@ -16,6 +16,9 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           global-json-file: global.json
+      - name: Update 7-Zip for the extraction tests
+        shell: pwsh
+        run: choco upgrade 7zip -y --no-progress
       - name: Get FFmpeg for tests
         shell: pwsh
         run: ./tools/get-ffmpeg.ps1 -Destination "$env:RUNNER_TEMP/ffmpeg"

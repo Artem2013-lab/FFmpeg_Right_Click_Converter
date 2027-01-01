@@ -7,5 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Core\Core.csproj" />
+    <!-- Настройки и черновик не зависят от WPF и проверяются вместе с ядром. -->
+    <Compile Include="..\..\src\App\Settings.cs" Link="Settings.cs" />
   </ItemGroup>
 </Project>

@@ -1,38 +1,65 @@
 namespace FFmpegConverter;
 
+public enum FileCategory { Media, Svg, Document, Archive }
+
+/// <summary>Действие над файлом, которое выполняет внешний инструмент (кроме FFmpeg).</summary>
+public sealed record FileOperation(string Id, string Title, FileCategory Category);
+
+/// <summary>Параметры одной задачи внешнего инструмента. Password никогда не попадает в журнал и настройки.</summary>
+public sealed record ToolTask(string Operation, IReadOnlyList<string> Inputs)
+{
+    public string? Folder { get; init; }
+    public string? Name { get; init; }
+    public string? Password { get; init; }
+    /// <summary>Уровень сжатия архива: 0 (без сжатия) … 9.</summary>
+    public int Level { get; init; } = 5;
+    /// <summary>SVG → PNG: ширина в пикселях; null — размер из самого SVG.</summary>
+    public int? Width { get; init; }
+    /// <summary>Трассировка: число цветовых проходов, отсев мелких пятен, сглаживание, удаление фона.</summary>
+    public int Colors { get; init; } = 8;
+    public int Speckles { get; init; } = 2;
+    public bool Smooth { get; init; } = true;
+    public bool RemoveBackground { get; init; }
+}
+
 /// <summary>
-/// Точка расширения: каждому типу файлов — свой обработчик и свой внешний инструмент.
-/// Сейчас конвертирует только FFmpeg; документы и архивы описаны, но не реализованы (см. FORMATS.md).
+/// Точка расширения: новый тип файлов — это новый обработчик в FileHandlers.All.
+/// Видео, аудио и картинки обрабатывает конвейер FFmpeg (ArgumentBuilder и Converter).
 /// </summary>
 public interface IFileHandler
 {
+    FileCategory Category { get; }
+    ToolId Tool { get; }
+    /// <summary>Расширения, файлы с которыми по умолчанию достаются этому обработчику.</summary>
     IReadOnlyList<string> Extensions { get; }
-    /// <summary>null, если файл можно обработать, иначе объяснение для пользователя.</summary>
-    string? Unavailable(FFmpeg ffmpeg);
+    IReadOnlyList<FileOperation> OperationsFor(string path);
+    /// <returns>Путь созданного файла.</returns>
+    Task<string> RunAsync(ToolStatus tool, ToolTask task, IProgress<double>? progress, CancellationToken token);
 }
 
 public static class FileHandlers
 {
-    private sealed class Handler(IReadOnlyList<string> extensions, Func<FFmpeg, string?> unavailable) : IFileHandler
-    {
-        public IReadOnlyList<string> Extensions => extensions;
-        public string? Unavailable(FFmpeg ffmpeg) => unavailable(ffmpeg);
-    }
+    /// <summary>Пункт «сведения о файле»: ничего не конвертирует, поэтому не входит в операции обработчиков.</summary>
+    public static readonly FileOperation Info = new("info", "Информация о файле", FileCategory.Media);
 
     public static readonly IReadOnlyList<IFileHandler> All =
-    [
-        new Handler(["svg"], f => f.Decoders.Contains("librsvg") ? null
-            : Loc.T("Ваша сборка FFmpeg не читает SVG (нужна сборка с librsvg, например от BtbN).")),
-        new Handler(["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "txt"],
-            _ => Loc.T("Документы пока не поддерживаются: FFmpeg их не конвертирует.")),
-        new Handler(["zip", "7z", "rar", "tar", "gz", "bz2", "xz"],
-            _ => Loc.T("Архивы пока не поддерживаются: FFmpeg их не конвертирует.")),
-    ];
+        [new LibreOfficeHandler(), new ArchiveHandler(), new InkscapeHandler()];
 
-    /// <summary>Обычные видео, аудио и картинки обрабатывает FFmpeg — отдельной записи им не нужно.</summary>
-    public static string? Unavailable(string path, FFmpeg ffmpeg)
-    {
-        var extension = Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
-        return All.FirstOrDefault(h => h.Extensions.Contains(extension))?.Unavailable(ffmpeg);
-    }
+    public static string Extension(string path) => Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+
+    public static IFileHandler? Find(string path) => All.FirstOrDefault(h => h.Extensions.Contains(Extension(path)));
+
+    public static IFileHandler For(FileOperation operation) => All.First(h => h.Category == operation.Category);
+
+    /// <summary>Все действия всех обработчиков без повторов.</summary>
+    public static IEnumerable<FileOperation> Operations =>
+        LibreOfficeHandler.AllOperations.Concat(ArchiveHandler.RepackOperations)
+            .Append(InkscapeHandler.ToPng).Append(InkscapeHandler.Trace);
+
+    public static FileOperation? Operation(string? id) => Operations.FirstOrDefault(o => o.Id == id);
+
+    /// <summary>null, если SVG можно преобразовать (FFmpeg с librsvg или Inkscape), иначе объяснение.</summary>
+    public static string? SvgUnavailable(FFmpeg? ffmpeg, ToolStatus? inkscape) =>
+        ffmpeg?.Decoders.Contains("librsvg") == true || inkscape?.Found == true ? null
+            : Loc.T("Для SVG нужен Inkscape или FFmpeg с поддержкой SVG. Откройте «Настройки» → «Инструменты».");
 }

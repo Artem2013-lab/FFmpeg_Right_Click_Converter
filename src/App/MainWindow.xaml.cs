@@ -3,8 +3,6 @@ using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media.Imaging;
-using System.Windows.Threading;
 using Microsoft.Win32;
 
 namespace FFmpegConverter.App;
@@ -23,18 +21,21 @@ public partial class MainWindow : Window
     private bool _loading; // идёт заполнение панели из задачи
     private JobState? _shownState;
     private SettingsWindow? _settingsWindow;
+    private static int _settingsTab;
     private CancellationTokenSource? _preview;
-    private readonly DispatcherTimer _animation = new();
+    private readonly FramePlayer _player;
 
     public MainWindow(ConversionQueue queue)
     {
         InitializeComponent();
+        _player = new FramePlayer(PreviewImage);
         _queue = queue;
         _jobs = queue.Jobs;
         JobList.ItemsSource = _jobs;
         Drop += (_, e) =>
         {
-            if (e.Data.GetData(DataFormats.FileDrop) is string[] files) _queue.Add(null, files, quick: false);
+            if (e.Data.GetData(DataFormats.FileDrop) is not string[] paths) return;
+            _queue.Add(null, paths.Where(File.Exists).ToArray(), quick: false);
         };
         _queue.Changed += Refresh;
         Closed += (_, _) =>
@@ -73,7 +74,7 @@ public partial class MainWindow : Window
         foreach (var job in _jobs.Where(j => j.Editable).ToList())
         {
             _queue.Recalculate(job);
-            if (job.Plan is null) continue;
+            if (job.Task is null && job.Plan is null) continue;
             if (ConversionQueue.MayLackSpace(job, out var warning) && MessageBox.Show(this,
                     Loc.T("{0}: {1} Продолжить?", job.Name, warning), Caption, MessageBoxButton.YesNo, MessageBoxImage.Warning)
                     != MessageBoxResult.Yes)
@@ -108,10 +109,17 @@ public partial class MainWindow : Window
     {
         _shownState = job?.State;
         StopPreview();
+        var tool = job?.Task is not null;
+        Visible(ToolPanel, tool);
+        Visible(Panel, !tool);
+        Visible(InfoButton, job is not null);
+        if (job?.Task is not null) { Visible(TraceButton, false); ShowTool(job); return; }
+        Visible(TraceButton, job?.Media is { } image && InkscapeHandler.TraceExtensions.Contains(FileHandlers.Extension(image.Path))
+            && InkscapeHandler.CanTrace(_queue.Tools.GetValueOrDefault(ToolId.Inkscape)));
         Panel.IsEnabled = job is { Editable: true } && _ffmpeg is not null;
         if (job is null || _ffmpeg is null) { InfoText.Text = ""; NotesText.Text = ""; return; }
         _loading = true;
-        var media = job.Media;
+        var media = job.Media!;
         var o = job.Options;
         var format = Presets.Get(o.Format);
         InfoText.Text = Describe(media);
@@ -240,7 +248,7 @@ public partial class MainWindow : Window
             Fps = (int?)Value(FpsBox),
             Profile = formatChanged ? null : job.Options.Profile,
         };
-        if (format == "gif" && !formatChanged && job.Media.Kind == MediaKind.Video)
+        if (format == "gif" && !formatChanged && job.Media!.Kind == MediaKind.Video)
         {
             // Непонятное время передаётся как -1 и отклоняется проверкой фрагмента с объяснением.
             var startOk = Timecode.TryParse(StartBox.Text, out var start);
@@ -264,6 +272,99 @@ public partial class MainWindow : Window
         Dispatcher.BeginInvoke(() => { if (JobList.SelectedItem == job) Show(job); });
     }
 
+    // ---------- Документы, архивы, Inkscape ----------
+
+    private void ShowTool(Job job)
+    {
+        _loading = true;
+        var task = job.Task!;
+        var archive = job.Handler!.Category == FileCategory.Archive;
+        ToolPanel.IsEnabled = job.Editable;
+        ToolInfoText.Text = Path.GetFileName(task.Inputs[0]);
+        Fill(OperationBox, job.Handler.OperationsFor(job.SourcePath).Select(o => new Choice(Loc.T(o.Title), o.Id)), task.Operation);
+        Visible(ArchiveOptions, archive);
+        Fill(LevelBox, new Choice[]
+        {
+            new(Loc.T("Без сжатия"), 0), new(Loc.T("Быстрое"), 1), new(Loc.T("Обычное"), 5), new(Loc.T("Максимальное"), 9),
+        }, task.Level);
+        Visible(WidthRow, task.Operation == InkscapeHandler.ToPng.Id);
+        Fill(PngWidthBox, new[] { 512, 1024, 2048, 4096 }.Select(w => new Choice(w + " px", w))
+            .Prepend(new Choice(Loc.T("Как в оригинале"), null)), task.Width);
+        Visible(TraceOptions, task.Operation == InkscapeHandler.Trace.Id);
+        Fill(ColorsBox, new[] { 2, 4, 8, 16, 32 }.Select(c => new Choice(c.ToString(), c)), task.Colors);
+        Fill(SpecklesBox, new Choice[] { new(Loc.T("Сохранять все детали"), 0), new(Loc.T("Обычное"), 2), new(Loc.T("Убирать крупный шум"), 10) },
+            task.Speckles);
+        SmoothBox.IsChecked = task.Smooth;
+        BackgroundBox.IsChecked = task.RemoveBackground;
+        ToolNameBox.Text = task.Name ?? "";
+        ArchivePassword.Password = task.Password ?? "";
+        ToolFolderBox.Text = task.Folder ?? "";
+        _loading = false;
+    }
+
+    private void Tool_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading || JobList.SelectedItem is not Job { Editable: true, Task: { } task } job) return;
+        var operation = Value(OperationBox) as string ?? task.Operation;
+        job.Task = task with
+        {
+            Operation = operation,
+            Level = Value(LevelBox) as int? ?? task.Level,
+            Width = Value(PngWidthBox) as int?,
+            Colors = Value(ColorsBox) as int? ?? task.Colors,
+            Speckles = Value(SpecklesBox) as int? ?? task.Speckles,
+            Smooth = SmoothBox.IsChecked == true,
+            RemoveBackground = BackgroundBox.IsChecked == true,
+            Name = string.IsNullOrWhiteSpace(ToolNameBox.Text) ? null : ToolNameBox.Text.Trim(),
+            Password = ArchivePassword.Password.Length == 0 ? null : ArchivePassword.Password,
+            Folder = string.IsNullOrWhiteSpace(ToolFolderBox.Text) ? null : ToolFolderBox.Text.Trim(),
+        };
+        job.Output = "";
+        if (job.State != JobState.Waiting) job.State = JobState.Waiting;
+        _shownState = job.State;
+        job.Changed();
+        if (operation != task.Operation) Show(job);
+    }
+
+    private void ChooseToolFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFolderDialog();
+        if (dialog.ShowDialog(this) != true) return;
+        ToolFolderBox.Text = dialog.FolderName;
+        Tool_Changed(sender, e);
+    }
+
+    private void Info_Click(object sender, RoutedEventArgs e)
+    {
+        if (JobList.SelectedItem is Job job) ((App)Application.Current).ShowInfo([job.SourcePath]);
+    }
+
+    private void Trace_Click(object sender, RoutedEventArgs e)
+    {
+        if (JobList.SelectedItem is not Job { Media: not null } job) return;
+        var trace = new Job
+        {
+            Task = new ToolTask(InkscapeHandler.Trace.Id, [job.SourcePath]),
+            Handler = FileHandlers.For(InkscapeHandler.Trace),
+        };
+        _jobs.Add(trace);
+        JobList.SelectedItem = trace;
+        Refresh();
+    }
+
+    private void GifWindow_Click(object sender, RoutedEventArgs e)
+    {
+        if (JobList.SelectedItem is not Job { Editable: true, Media: not null } job || _ffmpeg is null) return;
+        StopPreview();
+        var window = new GifWindow(_ffmpeg, job.Media, job.Options) { Owner = this };
+        window.ShowDialog();
+        if (window.Result is not { } options) return;
+        job.Options = options;
+        job.State = JobState.Waiting;
+        _queue.Recalculate(job);
+        Show(job);
+    }
+
     private void Profile_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (_loading || JobList.SelectedItem is not Job { Editable: true } job || _ffmpeg is null) return;
@@ -277,8 +378,8 @@ public partial class MainWindow : Window
 
     private void ApplyAll_Click(object sender, RoutedEventArgs e)
     {
-        if (JobList.SelectedItem is not Job source) return;
-        foreach (var job in _jobs.Where(j => j != source && j.Editable && j.Media.Kind == source.Media.Kind))
+        if (JobList.SelectedItem is not Job { Media: not null } source) return;
+        foreach (var job in _jobs.Where(j => j != source && j.Editable && j.Media?.Kind == source.Media.Kind))
         {
             job.Options = source.Options;
             job.Folder = source.Folder;
@@ -291,7 +392,7 @@ public partial class MainWindow : Window
 
     private void ShowGifEstimate(Job job)
     {
-        if (job.Plan is null || job.Options.Format != "gif" || job.Media.Kind != MediaKind.Video)
+        if (job.Media is null || job.Plan is null || job.Options.Format != "gif" || job.Media.Kind != MediaKind.Video)
         {
             GifEstimateText.Text = "";
             return;
@@ -304,15 +405,13 @@ public partial class MainWindow : Window
     {
         _preview?.Cancel();
         _preview = null;
-        _animation.Stop();
-        PreviewImage.Source = null;
-        PreviewImage.Visibility = Visibility.Collapsed;
+        _player.Stop();
         PreviewButton.IsEnabled = true;
     }
 
     private async void Preview_Click(object sender, RoutedEventArgs e)
     {
-        if (JobList.SelectedItem is not Job { Editable: true, Plan: not null } job || _ffmpeg is null) return;
+        if (JobList.SelectedItem is not Job { Editable: true, Plan: not null, Media: not null } job || _ffmpeg is null) return;
         StopPreview();
         var source = _preview = new CancellationTokenSource();
         var token = source.Token;
@@ -326,7 +425,7 @@ public partial class MainWindow : Window
             if (token.IsCancellationRequested) return;
             GifEstimateText.Text = Loc.T("Оценка по пробному фрагменту: около {0} МБ.", (bytes / 1048576.0).ToString("0.#"))
                 + (bytes > Gif.LargeBytes ? "\n⚠ " + Loc.T("Это большой GIF. Сократите фрагмент, ширину или частоту кадров.") : "");
-            Animate(preview, options.Fps ?? Gif.DefaultFps);
+            _player.Play(preview, options.Fps ?? Gif.DefaultFps);
         }
         catch (OperationCanceledException)
         {
@@ -338,36 +437,6 @@ public partial class MainWindow : Window
         finally
         {
             if (_preview == source) PreviewButton.IsEnabled = true;
-        }
-    }
-
-    private void Animate(IReadOnlyList<byte[]> pictures, int fps)
-    {
-        var frames = pictures.Select(bytes =>
-        {
-            using var stream = new MemoryStream(bytes);
-            var image = new BitmapImage();
-            image.BeginInit();
-            image.CacheOption = BitmapCacheOption.OnLoad;
-            image.StreamSource = stream;
-            image.EndInit();
-            image.Freeze();
-            return image;
-        }).ToList();
-        if (frames.Count == 0) return;
-        var index = 0;
-        PreviewImage.Source = frames[0];
-        PreviewImage.Visibility = Visibility.Visible;
-        _animation.Interval = TimeSpan.FromSeconds(1.0 / fps);
-        _animation.Tick += Next;
-        _animation.Start();
-
-        void Next(object? sender, EventArgs e)
-        {
-            // Остановленный таймер мог получить новый предпросмотр: старый обработчик отписывается.
-            if (PreviewImage.Source != frames[index]) { _animation.Tick -= Next; return; }
-            index = (index + 1) % frames.Count;
-            PreviewImage.Source = frames[index];
         }
     }
 
@@ -397,19 +466,24 @@ public partial class MainWindow : Window
     public void OpenSettings()
     {
         if (_settingsWindow is not null) { _settingsWindow.Activate(); return; }
-        _settingsWindow = new SettingsWindow(_queue) { Owner = this };
-        _settingsWindow.Closed += (_, _) => _settingsWindow = null;
-        _settingsWindow.Show();
+        _settingsWindow = new SettingsWindow(_queue) { Owner = this, SelectedTab = _settingsTab };
+        _settingsWindow.ShowDialog();
+        var reopen = _settingsWindow.Reopen;
+        _settingsTab = _settingsWindow.SelectedTab;
+        _settingsWindow = null;
+        // Новый язык: окна создаются заново, настройки открываются снова.
+        if (reopen) ((App)Application.Current).Reload();
     }
 
     private void AddFiles_Click(object sender, RoutedEventArgs e)
     {
         var all = MediaInfo.VideoExtensions.Concat(MediaInfo.AudioExtensions).Concat(MediaInfo.ImageExtensions)
-            .Concat(MediaInfo.VectorExtensions);
+            .Concat(MediaInfo.VectorExtensions)
+            .Concat(FileHandlers.All.SelectMany(h => h.Extensions)).Distinct();
         var dialog = new OpenFileDialog
         {
             Multiselect = true,
-            Filter = Loc.T("Медиафайлы|") + string.Join(';', all.Select(x => "*." + x)) + Loc.T("|Все файлы|*.*"),
+            Filter = Loc.T("Поддерживаемые файлы|") + string.Join(';', all.Select(x => "*." + x)) + Loc.T("|Все файлы|*.*"),
         };
         if (dialog.ShowDialog(this) == true) _queue.Add(null, dialog.FileNames, quick: false);
     }

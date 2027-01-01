@@ -1,0 +1,55 @@
+<Window x:Class="FFmpegConverter.App.GifWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:l="clr-namespace:FFmpegConverter.App"
+        Title="{l:T 'GIF: выбрать фрагмент…'}" Width="640" Height="760" MinWidth="520" MinHeight="480"
+        WindowStartupLocation="CenterScreen" UseLayoutRounding="True">
+    <DockPanel Margin="14">
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="CreateButton" Content="{l:T 'Создать GIF'}" Click="Create_Click" IsEnabled="False"
+                        Style="{DynamicResource AccentButtonStyle}"/>
+                <Button Content="{l:T 'Отмена'}" Click="Close_Click" Margin="8,0,0,0" IsCancel="True"/>
+            </StackPanel>
+            <TextBlock x:Name="ErrorText" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,10,0"/>
+        </DockPanel>
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel>
+                <TextBlock x:Name="NameText" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                <Grid Margin="0,8,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Image x:Name="StartImage" Height="160" Stretch="Uniform"/>
+                    <Image x:Name="EndImage" Grid.Column="2" Height="160" Stretch="Uniform"/>
+                </Grid>
+                <TextBlock Text="{l:T 'Начало фрагмента'}" Margin="0,10,0,3"/>
+                <DockPanel>
+                    <TextBox x:Name="StartBox" DockPanel.Dock="Right" Width="130" Margin="10,0,0,0" TextChanged="Time_Changed"
+                             LostFocus="Time_LostFocus" PreviewKeyDown="Enter_KeyDown" ToolTip="{l:T 'Время в формате ЧЧ:ММ:СС'}"/>
+                    <Slider x:Name="StartSlider" ValueChanged="Slider_Changed" VerticalAlignment="Center" IsMoveToPointEnabled="True"/>
+                </DockPanel>
+                <TextBlock Text="{l:T 'Конец фрагмента'}" Margin="0,10,0,3"/>
+                <DockPanel>
+                    <TextBox x:Name="EndBox" DockPanel.Dock="Right" Width="130" Margin="10,0,0,0" TextChanged="Time_Changed"
+                             LostFocus="Time_LostFocus" PreviewKeyDown="Enter_KeyDown" ToolTip="{l:T 'Время в формате ЧЧ:ММ:СС'}"/>
+                    <Slider x:Name="EndSlider" ValueChanged="Slider_Changed" VerticalAlignment="Center" IsMoveToPointEnabled="True"/>
+                </DockPanel>
+                <TextBlock x:Name="LengthText" Margin="0,8,0,0"/>
+                <TextBlock Text="{l:T 'Частота кадров'}" Margin="0,10,0,3"/>
+                <ComboBox x:Name="FpsBox" SelectionChanged="Option_Changed" PreviewKeyDown="Enter_KeyDown"/>
+                <TextBlock Text="{l:T 'Ширина'}" Margin="0,10,0,3"/>
+                <ComboBox x:Name="WidthBox" SelectionChanged="Option_Changed" PreviewKeyDown="Enter_KeyDown"/>
+                <TextBlock Text="{l:T 'Качество'}" Margin="0,10,0,3"/>
+                <ComboBox x:Name="QualityBox" SelectionChanged="Option_Changed" PreviewKeyDown="Enter_KeyDown"/>
+                <TextBlock x:Name="EstimateText" TextWrapping="Wrap" Margin="0,10,0,0"/>
+                <Button x:Name="PreviewButton" Content="{l:T 'Оценить и посмотреть'}" Click="Preview_Click" Margin="0,8,0,0"
+                        ToolTip="{l:T 'Создаёт во временной папке пробный GIF из нескольких секунд'}"/>
+                <Image x:Name="PreviewImage" MaxHeight="220" Stretch="Uniform" StretchDirection="DownOnly"
+                       Margin="0,8,0,0" Visibility="Collapsed"/>
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

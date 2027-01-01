@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.0.0
+
+### Added
+- Documents through LibreOffice, including PDF → DOCX/TXT.
+- Archive repacking through 7-Zip (into 7Z, ZIP or TAR) with a configurable temporary folder.
+- SVG → PNG and PNG/JPG → SVG tracing through Inkscape.
+- “File information” in the context menu: container, codecs and tracks.
+- GIF fragment window with sliders, time fields, frames and preview.
+- Local diagnostic log; one place to detect external tools.
+- **Apply settings** button and a Yes / No / Cancel prompt for unapplied changes.
+- Window transparency (0–90%, default 30%).
+- Russian as a regular translation file (`Lang/ru.json`); localization completeness checks.
+
+### Changed
+- External tools run at below-normal priority; hardware encoders are tested one at a time.
+- Long file operations no longer run on the interface thread.
+- Times are shown as HH:MM:SS.
+- The automatic language follows the Windows display language, not the installation language.
+
+### Fixed
+- TXT files in Windows-1251/1250 are no longer garbled.
+
 ## 1.2.1
 
 ### Fixed

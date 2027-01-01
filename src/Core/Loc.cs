@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace FFmpegConverter;
 
 /// <summary>
-/// Локализация. Ключ — русский текст, поэтому русский перевод не требует словаря.
+/// Локализация. Ключ — русский текст; все языки, включая русский, лежат в Lang\код.json.
 /// Новый язык — это один файл Lang\код.json (ключ "_name" — название языка); код интерфейса не меняется.
 /// </summary>
 public static class Loc
@@ -19,29 +19,34 @@ public static class Loc
     /// <summary>Коды и названия доступных языков.</summary>
     public static IReadOnlyList<(string Code, string Name)> Languages { get; } =
     [
-        (Source, "Русский"),
         .. Assembly.GetExecutingAssembly().GetManifestResourceNames()
             .Where(n => n.StartsWith(Prefix) && n.EndsWith(".json"))
             .Select(n => n[Prefix.Length..^5])
-            .Order()
+            .OrderBy(code => code != Source).ThenBy(code => code, StringComparer.Ordinal)
             .Select(code => (code, Load(code).GetValueOrDefault("_name", code))),
     ];
 
-    /// <summary>"auto" — по языку Windows; неизвестный язык системы заменяется английским.</summary>
+    /// <summary>"auto" — по языку интерфейса Windows; неизвестный язык системы заменяется английским.</summary>
     public static void SetLanguage(string? code, string? systemLanguage = null)
     {
+        // CurrentUICulture — язык, на котором пользователь видит Windows (InstalledUICulture — язык установки).
         if (string.IsNullOrEmpty(code) || code == "auto")
-            code = systemLanguage ?? CultureInfo.InstalledUICulture.TwoLetterISOLanguageName;
+            code = systemLanguage ?? CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
         if (Languages.All(l => l.Code != code)) code = "en";
         Current = code;
-        _words = code == Source ? [] : Load(code);
+        _words = Load(code);
     }
 
+    /// <summary>Нет перевода — английский, нет и его — исходная строка.</summary>
     public static string T(string text, params object?[] args)
     {
-        var translated = _words.GetValueOrDefault(text, text);
+        if (!_words.TryGetValue(text, out var translated))
+            translated = Current == Source ? text : English.GetValueOrDefault(text, text);
         return args.Length == 0 ? translated : string.Format(CultureInfo.CurrentCulture, translated, args);
     }
+
+    private static readonly Lazy<Dictionary<string, string>> EnglishWords = new(() => Load("en"));
+    private static Dictionary<string, string> English => EnglishWords.Value;
 
     public static Dictionary<string, string> Load(string code)
     {

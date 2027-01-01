@@ -26,7 +26,7 @@
         <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button Content="{l:T 'Добавить файлы'}" Click="AddFiles_Click" Style="{DynamicResource AccentButtonStyle}"
-                        ToolTip="{l:T 'Выбрать видео, аудио или изображения. Файлы можно и просто перетащить в окно.'}"/>
+                        ToolTip="{l:T 'Выбрать видео, аудио, изображения, документы или архивы. Файлы можно и просто перетащить в окно.'}"/>
                 <Button Click="Settings_Click" Margin="8,0,0,0"
                         ToolTip="{l:T 'Язык, оформление, звуки, контекстное меню и установка'}">
                     <StackPanel Orientation="Horizontal">
@@ -60,11 +60,56 @@
         </StackPanel>
 
         <ScrollViewer x:Name="Side" DockPanel.Dock="Right" Width="370" Margin="12,0,0,0" VerticalScrollBarVisibility="Auto">
+            <StackPanel>
+            <Button x:Name="InfoButton" Content="{l:T 'Информация о файле'}" Click="Info_Click" HorizontalAlignment="Stretch"
+                    Margin="0,0,12,8" Visibility="Collapsed"/>
+            <Grid>
+            <StackPanel x:Name="ToolPanel" Margin="0,0,12,0" Visibility="Collapsed">
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="{l:T 'Файл'}" Style="{StaticResource Header}"/>
+                        <TextBlock x:Name="ToolInfoText" TextWrapping="Wrap" Margin="0,6,0,0" Opacity="0.85"/>
+                        <TextBlock Text="{l:T 'Действие'}" Style="{StaticResource Label}"/>
+                        <ComboBox x:Name="OperationBox" SelectionChanged="Tool_Changed"/>
+                        <StackPanel x:Name="ArchiveOptions">
+                            <TextBlock Text="{l:T 'Уровень сжатия'}" Style="{StaticResource Label}"/>
+                            <ComboBox x:Name="LevelBox" SelectionChanged="Tool_Changed"/>
+                            <TextBlock Text="{l:T 'Пароль исходного архива (если есть)'}" Style="{StaticResource Label}"/>
+                            <PasswordBox x:Name="ArchivePassword" PasswordChanged="Tool_Changed"/>
+                            <TextBlock Text="{l:T 'Новый архив будет защищён тем же паролем.'}" TextWrapping="Wrap" FontSize="12" Opacity="0.7"/>
+                        </StackPanel>
+                        <StackPanel x:Name="WidthRow">
+                            <TextBlock Text="{l:T 'Ширина PNG'}" Style="{StaticResource Label}"/>
+                            <ComboBox x:Name="PngWidthBox" SelectionChanged="Tool_Changed"/>
+                        </StackPanel>
+                        <StackPanel x:Name="TraceOptions">
+                            <TextBlock Text="{l:T 'Трассировка строит контуры по картинке. Это не точная копия: фотографии упрощаются, а лучше всего подходят логотипы и рисунки.'}"
+                                       TextWrapping="Wrap" FontSize="12" Opacity="0.7" Margin="0,8,0,0"/>
+                            <TextBlock Text="{l:T 'Количество цветов'}" Style="{StaticResource Label}"/>
+                            <ComboBox x:Name="ColorsBox" SelectionChanged="Tool_Changed"/>
+                            <TextBlock Text="{l:T 'Мелкие пятна'}" Style="{StaticResource Label}"/>
+                            <ComboBox x:Name="SpecklesBox" SelectionChanged="Tool_Changed"/>
+                            <CheckBox x:Name="SmoothBox" Content="{l:T 'Сглаживать перед трассировкой'}" Click="Tool_Changed" Margin="0,8,0,0"/>
+                            <CheckBox x:Name="BackgroundBox" Content="{l:T 'Убрать фон'}" Click="Tool_Changed"/>
+                        </StackPanel>
+                        <TextBlock Text="{l:T 'Имя без расширения'}" Style="{StaticResource Label}"/>
+                        <TextBox x:Name="ToolNameBox" LostFocus="Tool_Changed"/>
+                        <TextBlock Text="{l:T 'Папка (пусто — рядом с оригиналом)'}" Style="{StaticResource Label}"/>
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Content="{l:T 'Обзор…'}" Click="ChooseToolFolder_Click" Margin="6,0,0,0"/>
+                            <TextBox x:Name="ToolFolderBox" LostFocus="Tool_Changed"/>
+                        </DockPanel>
+                        <TextBlock Text="{l:T 'Существующие файлы не перезаписываются.'}" TextWrapping="Wrap" FontSize="12" Opacity="0.7" Margin="0,8,0,0"/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
             <StackPanel x:Name="Panel" Margin="0,0,12,0" IsEnabled="False">
                 <Border Style="{StaticResource Card}">
                     <StackPanel>
                         <TextBlock Text="{l:T 'Файл'}" Style="{StaticResource Header}"/>
                         <TextBlock x:Name="InfoText" TextWrapping="Wrap" Margin="0,6,0,0" Opacity="0.85"/>
+                        <Button x:Name="TraceButton" Content="{l:T 'Векторизовать в SVG (трассировка)'}" Click="Trace_Click"
+                                Margin="0,8,0,0" Visibility="Collapsed"/>
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource Card}">
@@ -85,9 +130,10 @@
                     <StackPanel>
                         <TextBlock Text="GIF" Style="{StaticResource Header}"/>
                         <TextBlock Text="{l:T 'Начало фрагмента'}" Style="{StaticResource Label}"/>
-                        <TextBox x:Name="StartBox" LostFocus="Option_Changed" ToolTip="{l:T 'Например 5, 1:30 или 0:01:30.5. Пусто — с начала.'}"/>
+                        <TextBox x:Name="StartBox" LostFocus="Option_Changed" ToolTip="{l:T 'Время в формате ЧЧ:ММ:СС. Пусто — с начала.'}"/>
                         <TextBlock Text="{l:T 'Конец фрагмента'}" Style="{StaticResource Label}"/>
                         <TextBox x:Name="EndBox" LostFocus="Option_Changed" ToolTip="{l:T 'Пусто — до конца видео'}"/>
+                        <Button Content="{l:T 'GIF: выбрать фрагмент…'}" Click="GifWindow_Click" Margin="0,8,0,0"/>
                         <TextBlock Text="{l:T 'Частота кадров'}" Style="{StaticResource Label}"/>
                         <ComboBox x:Name="GifFpsBox" SelectionChanged="Option_Changed" ToolTip="{l:T 'Чем меньше, тем меньше файл'}"/>
                         <TextBlock Text="{l:T 'Ширина'}" Style="{StaticResource Label}"/>
@@ -164,6 +210,8 @@
                 </Border>
                 <Button Content="{l:T 'Применить ко всем файлам этого типа'}" Click="ApplyAll_Click" Margin="0,8,0,0"
                         HorizontalAlignment="Stretch" ToolTip="{l:T 'Те же формат, кодеки и качество для остальных задач'}"/>
+            </StackPanel>
+            </Grid>
             </StackPanel>
         </ScrollViewer>
 

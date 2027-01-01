@@ -79,6 +79,24 @@ public static class Gif
         };
     }
 
+    /// <summary>Один кадр PNG в указанный момент; null, если в этом месте кадра нет.</summary>
+    public static async Task<byte[]?> FrameAsync(FFmpeg ffmpeg, MediaInfo media, double seconds, CancellationToken token)
+    {
+        var folder = Workspace.Create("svg");
+        try
+        {
+            var output = Path.Combine(folder.FullName, "frame.png");
+            List<string> arguments = ["-hide_banner", "-nostdin", "-v", "error", "-ss",
+                Math.Max(0, seconds).ToString("0.###", CultureInfo.InvariantCulture), .. MediaInfo.InputArguments(media.Path),
+                "-map", "0:V:0", "-frames:v", "1", "-vf", "scale='min(320,iw)':-2", "-update", "1", "-f", "image2",
+                output];
+            var result = await FFmpeg.RunAsync(ffmpeg.FfmpegPath, arguments, token);
+            if (result.ExitCode != 0) throw new ConversionException(Loc.T("FFmpeg завершился с ошибкой:\n") + result.Error.Trim());
+            return File.Exists(output) ? await File.ReadAllBytesAsync(output, token) : null;
+        }
+        finally { SafeFiles.TryDelete(folder.FullName); }
+    }
+
     /// <summary>Оценка по пробному GIF из середины фрагмента (до 3 секунд).</summary>
     public static async Task<long> MeasureAsync(FFmpeg ffmpeg, MediaInfo media, ConversionOptions o, CancellationToken token)
     {
@@ -117,7 +135,7 @@ public static class Gif
     private static async Task<T> RenderAsync<T>(FFmpeg ffmpeg, MediaInfo media, ConversionOptions o,
         Func<string, string, Task<T>> read, CancellationToken token)
     {
-        var folder = Directory.CreateTempSubdirectory("ffc-gif-");
+        var folder = Workspace.Create("svg"); // пробные файлы; имя из списка очищаемых
         try
         {
             var plan = Plan(media, o with { Format = "gif" }, ffmpeg) with { Format = Presets.Get("gif") };

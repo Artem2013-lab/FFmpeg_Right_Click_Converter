@@ -15,3 +15,6 @@ Codec patent rules differ between countries and are not covered by these license
 
 FFmpeg is a trademark of Fabrice Bellard. This project is not affiliated with or endorsed
 by the FFmpeg project or Microsoft.
+
+LibreOffice (MPL 2.0), 7-Zip (LGPL with the unRAR restriction) and Inkscape (GPL) are also
+**not** included, linked or redistributed. The program only starts copies the user installed.

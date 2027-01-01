@@ -1,6 +1,9 @@
 // Проверки ядра на сгенерированных файлах. Личные файлы не используются.
 using System.Security.Cryptography;
 using FFmpegConverter;
+using FFmpegConverter.App;
+using System.Formats.Tar;
+using System.IO.Compression;
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 var passed = 0;
@@ -288,10 +291,8 @@ try
         if (large is not null) Check((await MediaInfo.ProbeAsync(ffmpeg, large)).Video.First() is { Width: 400, Height: 200 }, "растеризация в нужном размере");
     }
     else Console.WriteLine("SKIP SVG: в сборке нет librsvg");
-    Check((FileHandlers.Unavailable(svg, ffmpeg) is null) == ffmpeg.Decoders.Contains("librsvg"), "обработчик SVG");
-    foreach (var name in new[] { "a.docx", "a.PDF", "a.7z", "a.zip" })
-        Check(FileHandlers.Unavailable(name, ffmpeg) is not null, "объяснение для " + name);
-    Check(FileHandlers.Unavailable("a.mp4", ffmpeg) is null, "видео обрабатывается");
+    Check((FileHandlers.SvgUnavailable(ffmpeg, null) is null) == ffmpeg.Decoders.Contains("librsvg"), "SVG без Inkscape зависит от FFmpeg");
+    Check(FileHandlers.SvgUnavailable(null, new ToolStatus(ToolId.Inkscape, "x", new Version(1, 4), "")) is null, "SVG через Inkscape");
 
     // ---------- Время и темы ----------
     foreach (var (text, value) in new (string, double?)[] { ("", null), ("90", 90), ("1:30", 90), ("0:01:30.5", 90.5), ("2,5", 2.5) })
@@ -299,6 +300,8 @@ try
     foreach (var text in new[] { "a", "-5", "1:99", "1:2:3:4", "1e9", "NaN" })
         Check(!Timecode.TryParse(text, out _), "неверное время " + text);
     Check(Timecode.TryParse(Timecode.Format(3725.5), out var again) && again == 3725.5, "время туда и обратно");
+    foreach (var (seconds, shown) in new (double, string)[] { (135, "00:02:15"), (8100, "02:15:00"), (5400, "01:30:00"), (90.5, "00:01:30.5") })
+        Check(Timecode.Format(seconds) == shown, "формат " + shown);
     foreach (var theme in ThemePreset.BuiltIn)
         Check(theme.IsValid() && ThemePreset.Parse(theme.ToJson()) == theme, "пресет " + theme.Name);
     foreach (var json in new[] { "{}", "не json", "null", """{"Name":"x","Base":"neon"}""",
@@ -352,8 +355,12 @@ try
         used.UnionWith(Presets.Formats.Select(f => f.Title));
         used.UnionWith(ThemePreset.BuiltIn.Select(p => p.Name));
         used.RemoveWhere(k => !russian.IsMatch(k));
-        Check(used.Count > 250, "найдено строк: " + used.Count);
-        foreach (var (code, _) in Loc.Languages.Where(l => l.Code != Loc.Source))
+        used.UnionWith(FileHandlers.Operations.Select(o => o.Title).Append(FileHandlers.Info.Title));
+        Check(used.Count > 340, "найдено строк: " + used.Count);
+        var keys = Loc.Load("ru").Keys.Order(StringComparer.Ordinal).ToList();
+        foreach (var code in new[] { "en", "pl" })
+            Check(Loc.Load(code).Keys.Order(StringComparer.Ordinal).SequenceEqual(keys), "одинаковый набор ключей ru/" + code);
+        foreach (var (code, _) in Loc.Languages)
         {
             var words = Loc.Load(code);
             foreach (var key in used)
@@ -373,14 +380,380 @@ try
     Loc.SetLanguage("auto", "de");
     Check(Loc.Current == "en", "неизвестный язык системы — английский");
     Loc.SetLanguage("ru");
-    Check(Loc.T("Отмена") == "Отмена", "русский без словаря");
+    Check(Loc.T("Отмена") == "Отмена", "русский из Lang/ru.json");
+    Check(Loc.T("строки нет в словарях") == "строки нет в словарях", "неизвестная строка остаётся как есть");
 
     foreach (var (path, hash) in originals) Check(Hash(path) == hash, "исходник не изменён: " + Path.GetFileName(path));
+
+    await ToolChecks();
 
     var saved = Environment.GetEnvironmentVariable("PATH");
     Environment.SetEnvironmentVariable("PATH", root);
     Check(await FFmpeg.LocateAsync(Path.Combine(root, "нет такой")) is null, "отсутствие FFmpeg");
     Environment.SetEnvironmentVariable("PATH", saved);
+
+    async Task ToolChecks()
+    {
+        var work = Directory.CreateDirectory(Path.Combine(root, "инструменты")).FullName;
+        string New(string name) => Directory.CreateDirectory(Path.Combine(work, name)).FullName;
+
+        // ---------- Выбор обработчика ----------
+        foreach (var (name, category) in new[] { ("a.DOCX", FileCategory.Document), ("a.pdf", FileCategory.Document),
+                     ("a.7z", FileCategory.Archive), ("a.rar", FileCategory.Archive), ("a.iso", FileCategory.Archive), ("a.svg", FileCategory.Svg) })
+            Check(FileHandlers.Find(name)?.Category == category, "обработчик " + name);
+        Check(FileHandlers.Find("a.mp4") is null, "видео обрабатывает FFmpeg");
+        var office = FileHandlers.Find("a.docx")!;
+        Check(office.OperationsFor("a.pdf").Select(o => o.Id).SequenceEqual(["pdf-docx", "pdf-txt"]), "PDF → DOCX и TXT");
+        Check(office.OperationsFor("a.txt").Select(o => o.Id).SequenceEqual(["doc-pdf", "doc-docx", "doc-odt", "doc-rtf"]), "TXT → PDF и DOCX");
+        Check(office.OperationsFor("a.docx").All(o => o.Id != "doc-docx"), "нет преобразования в тот же формат");
+        Check(office.OperationsFor("a.doc").Any(o => o.Id == "doc-docx") && office.OperationsFor("a.xlsx").Any(o => o.Id == "calc-ods"), "приоритетные операции");
+        Check(!ArchiveHandler.RepackOperations.Any(o => o.Id.Contains("rar")), "RAR не создаётся");
+        Check(new ArchiveHandler().OperationsFor("a.zip").Select(o => o.Id).SequenceEqual(["repack-7z", "repack-tar"]), "нет перепаковки в тот же формат");
+        Check(FileHandlers.Operations.Select(o => o.Id).Concat(Presets.Operations.Select(o => o.Id)).GroupBy(i => i).All(g => g.Count() == 1), "идентификаторы действий уникальны");
+
+        // ---------- Обнаружение ----------
+        var nothing = await ExternalTools.LocateAsync(ToolId.SevenZip, Path.Combine(work, "нет"), default, "relative");
+        Check(!nothing.Found || Path.IsPathFullyQualified(nothing.Path!), "относительный PATH не используется");
+        var wrong = Path.Combine(work, "evil.exe");
+        File.WriteAllText(wrong, "x");
+        Check(!ExternalTools.Candidates(ExternalTools.Info(ToolId.SevenZip), wrong, "").Contains(wrong), "чужое имя программы не принимается");
+        foreach (var id in Enum.GetValues<ToolId>())
+            Check(ExternalTools.Info(id).DownloadPage.StartsWith("https://"), "официальная страница " + id);
+
+        // ---------- Аргументы ----------
+        var arguments = ArchiveHandler.CreateArguments("7z", 9, "p w", "out.7z");
+        Check(arguments.Contains("-pp w") && arguments.Contains("-mhe=on") && arguments.Contains("-mx=9"), "аргументы 7z");
+        Check(arguments.SequenceEqual(arguments.Take(arguments.IndexOf("--")).Concat(["--", "out.7z", "*"])), "имена идут после --");
+        Check(ArchiveHandler.CreateArguments("zip", 5, "p", "out.zip").Contains("-mem=AES256"), "ZIP шифруется AES-256");
+        Refused(() => ArchiveHandler.CreateArguments("zip", 5, "пароль", "o"), "не-латинский пароль ZIP отклонён с объяснением");
+        Refused(() => ArchiveHandler.CreateArguments("tar", 5, "x", "o"), "TAR без пароля");
+        Refused(() => ArchiveHandler.CreateArguments("7z", 10, null, "o"), "неверный уровень сжатия");
+        Check(!Log.Command("7z.exe", ["a", "-pсекрет", "x"]).Contains("секрет"), "пароль не попадает в журнал");
+
+        // ---------- TXT в любой кодировке ----------
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+        const string Russian = "Привет, мир! Это обычный текст.", Polish = "Zażółć gęślą jaźń — zwykły tekst.";
+        Check(LibreOfficeHandler.DecodeText(System.Text.Encoding.GetEncoding(1251).GetBytes(Russian), 1250) == Russian, "кириллица 1251 на польской Windows");
+        Check(LibreOfficeHandler.DecodeText(System.Text.Encoding.GetEncoding(1250).GetBytes(Polish.Replace('—', '-')), 1250) == Polish.Replace('—', '-'), "польский 1250");
+        Check(LibreOfficeHandler.DecodeText(System.Text.Encoding.UTF8.GetBytes(Polish), 1251) == Polish, "UTF-8 без BOM");
+        Check(LibreOfficeHandler.DecodeText([.. System.Text.Encoding.Unicode.Preamble, .. System.Text.Encoding.Unicode.GetBytes(Russian)], 1250) == Russian, "UTF-16");
+
+        // ---------- Трассировка: аргументы и очистка результата ----------
+        var trace = InkscapeHandler.TraceArguments(new("img-svg", ["a.png"]) { Colors = 16, RemoveBackground = true }, "output.svg", "input.png");
+        Check(trace[0] == "--actions=select-all;object-trace:16,true,true,true,2,1.0,0.2;export-filename:output.svg;export-plain-svg;export-do" && trace[1] == "input.png", "аргументы трассировки");
+        var traced = Path.Combine(work, "traced.svg");
+        File.WriteAllText(traced, "<svg xmlns='http://www.w3.org/2000/svg'><image href='input.png'/><path d='M0 0h1v1z'/></svg>");
+        InkscapeHandler.KeepOnlyVectors(traced);
+        Check(!File.ReadAllText(traced).Contains("<image") && File.ReadAllText(traced).Contains("<path"), "картинка убрана, контуры остались");
+        File.WriteAllText(traced, "<svg xmlns='http://www.w3.org/2000/svg'><image href='input.png'/></svg>");
+        Refused(() => InkscapeHandler.KeepOnlyVectors(traced), "нет контуров — ошибка");
+        Check(!InkscapeHandler.CanTrace(new(ToolId.Inkscape, "x", new Version(1, 3, 2), "")) && InkscapeHandler.CanTrace(new(ToolId.Inkscape, "x", new Version(1, 4), "")), "трассировка только с 1.4");
+
+        // ---------- Сведения о файле ----------
+        var report = new System.Text.StringBuilder();
+        FileReport.Append(report, """{"format":{"format_name":"mov,mp4","duration":"135.5","bit_rate":"1500000"},"streams":[{"index":0,"codec_type":"video","codec_name":"hevc","width":1920,"height":1080,"avg_frame_rate":"30000/1001","color_transfer":"smpte2084"},{"index":1,"codec_type":"audio","codec_name":"aac","channels":2,"tags":{"language":"pol","title":"a\nb"}}]}""");
+        var described = report.ToString();
+        Check(described.Contains("hevc") && described.Contains("aac") && described.Contains("1920×1080") && described.Contains("00:02:15.5")
+            && described.Contains("HDR: ") && described.Contains("pol") && described.Contains("a b"), "отчёт о дорожках: " + described);
+        if (ffmpeg is not null)
+        {
+            var real = await FileReport.BuildAsync(clip, ffmpeg);
+            Check(real.Contains("h264", StringComparison.OrdinalIgnoreCase) || real.Contains("mpeg4", StringComparison.OrdinalIgnoreCase), "кодек настоящего видео");
+        }
+        var note = Path.Combine(work, "note.txt");
+        File.WriteAllText(note, "не видео");
+        Check(!(await FileReport.BuildAsync(note, ffmpeg)).Contains(Loc.T("Кодек")), "для текста ffprobe не запускается");
+
+        var profile = LibreOfficeHandler.ProfileSettings();
+        Check(profile.Contains("DisableMacrosExecution") && profile.Contains("BlockUntrustedRefererLinks"), "профиль запрещает макросы и ссылки");
+        System.Xml.Linq.XDocument.Parse(profile);
+        var office7 = LibreOfficeHandler.Arguments(Path.Combine(work, "профиль с пробелом"), "doc-pdf", work, Path.Combine(work, "a.docx"));
+        Check(office7[0].StartsWith("-env:UserInstallation=file://") && office7.Contains("--headless") && office7.Contains("pdf:writer_pdf_Export"), "аргументы LibreOffice");
+
+        // ---------- Безопасность путей и списка ----------
+        foreach (var bad in new[] { "../x", "a/../../x", "/etc/x", @"\\server\x", @"C:\x", "C:x", "a/CON", "nul.txt", "a./b", "a /b", "file:stream", "a//b", "x\u0001", "" })
+            Check(ArchiveHandler.UnsafePath(bad) is not null, "опасный путь " + bad);
+        foreach (var good in new[] { "a.txt", "./a/b.txt", "папка/файл с пробелом.txt", "dir/", "..hidden", "-x" })
+            Check(ArchiveHandler.UnsafePath(good) is null, "обычный путь " + good);
+        ArchiveEntry Entry(string path, long size = 1, bool link = false) => new(path, size, false, link, false);
+        Refused(() => ArchiveHandler.Validate([Entry("a"), Entry("A")], null), "совпадение имён без учёта регистра");
+        Refused(() => ArchiveHandler.Validate([Entry("a", 1, link: true)], null), "ссылка в архиве");
+        Refused(() => ArchiveHandler.Validate([Entry("a", long.MaxValue), Entry("b", long.MaxValue)], 1L << 40), "архивная бомба");
+        Refused(() => ArchiveHandler.ParseListing("----------\nPath = a\nPath = b\n", "x"), "подделанный список");
+
+        // ---------- 7-Zip: перепаковка ----------
+        var sevenZip = await ExternalTools.LocateAsync(ToolId.SevenZip, null);
+        var archive = new ArchiveHandler();
+        if (!sevenZip.Found) Console.WriteLine("SKIP 7-Zip не установлен");
+        else if (sevenZip.Version < ExternalTools.SafeSevenZip)
+        {
+            Console.WriteLine("SKIP перепаковка: 7-Zip " + sevenZip.Version);
+            var old = Path.Combine(New("старый"), "a.zip");
+            ZipFile.CreateFromDirectory(New("пусто-для-zip"), old);
+            await Throws<ConversionException>(() => archive.RunAsync(sevenZip, new("repack-7z", [old]), null, default), "старый 7-Zip отклонён");
+        }
+        else
+        {
+            var temporary = New("temp");
+            Workspace.Root = temporary;
+            var source = New("источник");
+            File.WriteAllText(Path.Combine(source, "привет мир.txt"), "один");
+            File.WriteAllText(Path.Combine(source, ".скрытый"), "три");
+            File.WriteAllText(Path.Combine(source, "-x @ключ.txt"), "четыре");
+            Directory.CreateDirectory(Path.Combine(source, "папка"));
+            Directory.CreateDirectory(Path.Combine(source, "пустая"));
+            File.WriteAllText(Path.Combine(source, "папка", "два.txt"), "два");
+            var out1 = New("архивы");
+            var zipPath = Path.Combine(out1, "набор.zip");
+            ZipFile.CreateFromDirectory(source, zipPath);
+            var zipHash = Hash(zipPath);
+
+            async Task<string> Contents(string path, string? password = null)
+            {
+                var target = New("проверка-" + Guid.NewGuid().ToString("N")[..6]);
+                var run = await SafeFiles.RunAsync(sevenZip.Path!, ["x", "-y", "-o" + target, "-p" + (password ?? ""), "--", path], default);
+                if (run.ExitCode != 0) return "ошибка " + run.Error;
+                if (Directory.GetFiles(target) is [var one] && one.EndsWith(".tar")) return "tar";
+                return string.Join(';', Directory.EnumerateFileSystemEntries(target, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 })
+                    .Select(e => Path.GetRelativePath(target, e).Replace('\\', '/') + (File.Exists(e) ? "=" + File.ReadAllText(e) : "/")).Order(StringComparer.Ordinal));
+            }
+            var expected = await Contents(zipPath);
+
+            var sevenZ = await archive.RunAsync(sevenZip, new("repack-7z", [zipPath]), null, default);
+            Check(sevenZ.EndsWith("набор.7z") && await Contents(sevenZ) == expected, "ZIP → 7Z: всё содержимое, включая скрытое и пустые папки");
+            var back = await archive.RunAsync(sevenZip, new("repack-zip", [sevenZ]), null, default);
+            Check(back.EndsWith("набор (2).zip") && await Contents(back) == expected, "7Z → ZIP без перезаписи");
+            var tar = await archive.RunAsync(sevenZip, new("repack-tar", [zipPath]), null, default);
+            Check(await Contents(tar) == expected, "ZIP → TAR");
+            Check(Hash(zipPath) == zipHash, "исходный архив не изменён");
+            Check(!Directory.EnumerateFileSystemEntries(temporary).Any(), "временная папка очищена");
+
+            var tarGz = Path.Combine(out1, "сжатый.tar.gz");
+            using (var stream = File.Create(tarGz))
+            using (var gzip = new GZipStream(stream, CompressionLevel.Fastest))
+                TarFile.CreateFromDirectory(source, gzip, includeBaseDirectory: false);
+            var fromTar = await archive.RunAsync(sevenZip, new("repack-zip", [tarGz]), null, default);
+            Check(fromTar.EndsWith("сжатый.zip") && (await Contents(fromTar)).Contains("папка/два.txt=два"), "tar.gz → ZIP без вложенного tar");
+
+            foreach (var (format, secret) in new[] { ("zip", "secret 1"), ("7z", "пароль 1") })
+            {
+                var locked = Path.Combine(out1, "закрытый-" + format + "." + format);
+                await SafeFiles.RunAsync(sevenZip.Path!, ["a", "-p" + secret, "--", locked, Path.Combine(source, "привет мир.txt")], default);
+                var operation = format == "zip" ? "repack-7z" : "repack-zip";
+                await Throws<PasswordRequiredException>(() => archive.RunAsync(sevenZip, new(operation, [locked]), null, default), "нужен пароль " + format);
+                await Throws<PasswordRequiredException>(() => archive.RunAsync(sevenZip, new(operation, [locked]) { Password = "не тот" }, null, default), "неверный пароль " + format);
+                if (format == "zip")
+                {
+                    var still = await archive.RunAsync(sevenZip, new(operation, [locked]) { Password = secret }, null, default);
+                    await Throws<PasswordRequiredException>(() => archive.RunAsync(sevenZip, new("repack-zip", [still]), null, default), "пароль сохранён в новом архиве");
+                }
+                else await Throws<ConversionException>(() => archive.RunAsync(sevenZip, new(operation, [locked]) { Password = secret }, null, default), "не-латинский пароль не переносится в ZIP молча");
+            }
+
+            foreach (var name in new[] { "../побег.txt", "a/../../побег.txt", "/abs-побег.txt", "C:/побег.txt" })
+            {
+                var box = New("zipslip-" + Guid.NewGuid().ToString("N")[..6]);
+                var hostile = Path.Combine(box, "hostile.zip");
+                using (var zip = ZipFile.Open(hostile, ZipArchiveMode.Create))
+                    using (var writer = new StreamWriter(zip.CreateEntry(name).Open())) writer.Write("зло");
+                try { await archive.RunAsync(sevenZip, new("repack-7z", [hostile]), null, default); }
+                catch (ConversionException) { }
+                Check(!Directory.EnumerateFiles(root, "*побег*", SearchOption.AllDirectories).Any() && !File.Exists("/abs-побег.txt"), "Zip Slip " + name);
+            }
+            var linkTar = Path.Combine(out1, "ссылка.tar");
+            using (var stream = File.Create(linkTar))
+            using (var writer = new TarWriter(stream, TarEntryFormat.Pax))
+                writer.WriteEntry(new PaxTarEntry(TarEntryType.SymbolicLink, "link") { LinkName = work });
+            await Throws<ConversionException>(() => archive.RunAsync(sevenZip, new("repack-7z", [linkTar]), null, default), "символическая ссылка отклонена");
+
+            var damaged = Path.Combine(out1, "битый.7z");
+            File.WriteAllText(damaged, "не архив");
+            await Throws<ConversionException>(() => archive.RunAsync(sevenZip, new("repack-zip", [damaged]), null, default), "повреждённый архив");
+            using var cancel = new CancellationTokenSource();
+            cancel.Cancel();
+            await Throws<OperationCanceledException>(() => archive.RunAsync(sevenZip, new("repack-7z", [zipPath]), null, cancel.Token), "отмена перепаковки");
+            Check(!Directory.GetFileSystemEntries(out1, "*.partial*").Any() && !Directory.EnumerateFileSystemEntries(temporary).Any(), "после ошибок чисто");
+            Workspace.Root = Path.Combine(work, "нет такой");
+            await Throws<ConversionException>(() => archive.RunAsync(sevenZip, new("repack-7z", [zipPath]), null, default), "несуществующая временная папка");
+            Workspace.Root = null;
+        }
+
+        // ---------- LibreOffice ----------
+        var libre = await ExternalTools.LocateAsync(ToolId.LibreOffice, null);
+        if (!libre.Found) Console.WriteLine("SKIP LibreOffice не установлен");
+        else
+        {
+            Console.WriteLine(libre.VersionText);
+            var documents = New("документы");
+            var text = Path.Combine(documents, "отчёт 100%.txt");
+            File.WriteAllText(text, "Привет, мир! Zażółć gęślą jaźń.");
+            var csv = Path.Combine(documents, "table.fods");
+            File.WriteAllText(csv, Flat("spreadsheet", "<office:spreadsheet><table:table table:name=\"A\"><table:table-row><table:table-cell office:value-type=\"string\"><text:p>ячейка</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>"));
+            var slides = Path.Combine(documents, "slides.fodp");
+            File.WriteAllText(slides, Flat("presentation", "<office:presentation><draw:page draw:name=\"p1\"/></office:presentation>"));
+            // Исходники каждого входного формата делает сам LibreOffice.
+            async Task<string> Seed(string input, string filter, string extension)
+            {
+                var folder = New("seed-" + extension);
+                await SafeFiles.RunAsync(libre.Path!, ["-env:UserInstallation=" + new Uri(New("seed-profile")).AbsoluteUri,
+                    .. input.EndsWith(".txt") ? new[] { "--infilter=Text (encoded):UTF8" } : [],
+                    "--headless", "--convert-to", filter, "--outdir", folder, input], default, TimeSpan.FromMinutes(3));
+                return Directory.GetFiles(folder).Single();
+            }
+            // Для подготовки исходников нужно имя без «%»: LibreOffice читает его как часть адреса.
+            var plain = Path.Combine(documents, "seed.txt");
+            File.Copy(text, plain);
+            var seeds = new List<string> { text };
+            foreach (var (filter, extension) in new[] { ("docx:MS Word 2007 XML", "docx"), ("doc:MS Word 97", "doc"), ("odt", "odt"), ("rtf", "rtf") })
+                seeds.Add(await Seed(plain, filter, extension));
+            foreach (var extension in new[] { "xlsx", "xls", "ods" }) seeds.Add(await Seed(csv, extension, extension));
+            foreach (var extension in new[] { "pptx", "ppt", "odp" }) seeds.Add(await Seed(slides, extension, extension));
+            var handler = new LibreOfficeHandler();
+            var made = New("результаты");
+            foreach (var input in seeds)
+                foreach (var operation in handler.OperationsFor(input))
+                {
+                    var label = $"{Path.GetExtension(input)} → {operation.Id}";
+                    try
+                    {
+                        var before = Hash(input);
+                        var output = await handler.RunAsync(libre, new(operation.Id, [input]) { Folder = made }, null, default);
+                        var head = File.ReadAllBytes(output);
+                        var valid = Path.GetExtension(output) switch
+                        {
+                            ".pdf" => head.AsSpan().StartsWith("%PDF"u8),
+                            ".rtf" => head.AsSpan().StartsWith("{\\rtf"u8),
+                            ".txt" => File.ReadAllText(output).Contains("Zażółć"),
+                            _ => head.AsSpan().StartsWith("PK"u8),
+                        };
+                        Check(valid && Hash(input) == before, label);
+                    }
+                    catch (Exception e) { Check(false, label + ": " + e.Message); }
+                }
+            var cyrillic = Path.Combine(documents, "cp1251.txt");
+            File.WriteAllBytes(cyrillic, System.Text.Encoding.GetEncoding(1251).GetBytes("Привет из старой кодировки\nВторая строка"));
+            var fromCp = await handler.RunAsync(libre, new("doc-pdf", [cyrillic]) { Folder = made }, null, default);
+            var textBack = await handler.RunAsync(libre, new("pdf-txt", [fromCp]) { Folder = made }, null, default);
+            var extracted = File.ReadAllText(textBack);
+            Check(extracted.Contains("Привет из старой кодировки") && extracted.Contains("Вторая строка"), "TXT 1251 → PDF → TXT: " + extracted);
+            var rebuilt = await handler.RunAsync(libre, new("pdf-docx", [fromCp]) { Folder = made }, null, default);
+            using (var zip = ZipFile.OpenRead(rebuilt))
+            using (var reader = new StreamReader(zip.GetEntry("word/document.xml")!.Open()))
+                Check(reader.ReadToEnd().Contains("Вторая строка"), "PDF → DOCX сохраняет текст");
+            var broken = Path.Combine(documents, "broken.pdf");
+            File.WriteAllText(broken, "не pdf");
+            await Throws<ConversionException>(() => handler.RunAsync(libre, new("pdf-txt", [broken]) { Folder = made }, null, default), "повреждённый PDF");
+            var first = await handler.RunAsync(libre, new("doc-pdf", [text]), null, default);
+            var next = await handler.RunAsync(libre, new("doc-pdf", [text]), null, default);
+            Check(first != next && next.EndsWith(" (2).pdf"), "документ не перезаписывается");
+            using (var cancel = new CancellationTokenSource(50))
+                await Throws<OperationCanceledException>(() => handler.RunAsync(libre, new("doc-pdf", [text]), null, cancel.Token), "отмена документа");
+
+            // Макрос при открытии и внешняя картинка не должны сработать. Это дымовая проверка, а не доказательство:
+            // в контрольном прогоне без защиты LibreOffice 24.2 в headless-режиме тоже не обращался по ссылке.
+            var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+            var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+            var marker = Path.Combine(documents, "macro-ran.txt");
+            var hostile = Path.Combine(documents, "hostile.fodt");
+            File.WriteAllText(hostile, Flat("text", $"<office:text><text:p>x<draw:frame draw:name=\"i\" svg:width=\"2cm\" svg:height=\"2cm\" text:anchor-type=\"as-char\"><draw:image xlink:href=\"http://127.0.0.1:{port}/track.png\"/></draw:frame></text:p></office:text>",
+                $"<office:scripts><office:script script:language=\"ooo:Basic\"><ooo:libraries xmlns:ooo=\"http://openoffice.org/2004/office\"><ooo:library-embedded ooo:name=\"Standard\"><ooo:module ooo:name=\"M\"><ooo:source-code>Sub Run\nOpen \"{marker}\" For Output As #1\nPrint #1, 1\nClose #1\nEnd Sub</ooo:source-code></ooo:module></ooo:library-embedded></ooo:libraries></office:script><office:event-listeners><script:event-listener script:language=\"ooo:script\" script:event-name=\"dom:load\" xlink:href=\"vnd.sun.star.script:Standard.M.Run?language=Basic&amp;location=document\"/></office:event-listeners></office:scripts>"));
+            // Преобразование идёт через копию с расширением из списка обработчика.
+            var hostileOdt = await Seed(hostile, "odt", "hostile-odt");
+            while (listener.Pending()) listener.AcceptTcpClient().Dispose();
+            File.Delete(marker);
+            var hostilePdf = await handler.RunAsync(libre, new("doc-pdf", [hostileOdt]) { Folder = made }, null, default);
+            Check(File.Exists(hostilePdf) && !File.Exists(marker), "макрос не выполнен (дымовая проверка)");
+            Check(!listener.Pending(), "нет сетевых запросов (дымовая проверка)");
+            listener.Stop();
+        }
+
+        // ---------- Inkscape ----------
+        var inkscape = await ExternalTools.LocateAsync(ToolId.Inkscape, null);
+        if (!inkscape.Found) Console.WriteLine("SKIP Inkscape не установлен");
+        else
+        {
+            var drawing = Path.Combine(New("svg"), "значок.svg");
+            File.WriteAllText(drawing, "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'><rect width='20' height='20' fill='red'/></svg>");
+            var png = await new InkscapeHandler().RunAsync(inkscape, new("svg-png", [drawing]), null, default);
+            Check((await MediaInfo.ProbeAsync(ffmpeg!, png)).Video.First() is { Width: 40, Height: 20 }, "SVG через Inkscape");
+        }
+
+        // ---------- Кадр для окна GIF, временная папка с «%» ----------
+        var percent = New("темп 100% %d");
+        Workspace.Root = percent;
+        var frame = await Gif.FrameAsync(ffmpeg!, await MediaInfo.ProbeAsync(ffmpeg!, clip), 0.5, default);
+        Check(frame is { Length: > 100 } && frame[1] == 'P' && frame[2] == 'N', "кадр PNG для окна GIF");
+        Check(!Directory.EnumerateFileSystemEntries(percent).Any(), "кадр: временная папка очищена");
+        Workspace.Root = null;
+
+        // ---------- Меню на выбранном языке ----------
+        var tools = new Dictionary<ToolId, ToolStatus>
+        {
+            [ToolId.LibreOffice] = new(ToolId.LibreOffice, "x", new Version(26, 8), ""),
+            [ToolId.SevenZip] = new(ToolId.SevenZip, "x", new Version(26, 2), ""),
+            [ToolId.Inkscape] = new(ToolId.Inkscape, "x", new Version(1, 4), ""),
+        };
+        foreach (var (language, title, repack, information) in new[]
+                 {
+                     ("ru", "Конвертировать в PDF", "Перепаковать в 7Z", "Информация о файле"),
+                     ("en", "Convert to PDF", "Repack as 7Z", "File information"),
+                     ("pl", "Konwertuj do PDF", "Przepakuj do 7Z", "Informacje o pliku"),
+                 })
+        {
+            Loc.SetLanguage(language);
+            var menu = MenuModel.Build(ffmpeg, tools, []);
+            var titles = menu.SelectMany(g => g.Items).Select(i => i.Title).ToList();
+            Check(titles.Contains(title) && titles.Contains(repack), "меню " + language);
+            Check(menu.All(g => g.Items[^1].Title == information), "сведения о файле в каждом разделе " + language);
+            if (language != "ru") Check(!titles.Any(t => t.Any(c => c is >= 'а' and <= 'я')), "в меню нет непереведённого " + language);
+            Check(menu.All(g => g.Items.Count <= 16), "не больше 16 пунктов " + language);
+            var targets = menu.SelectMany(g => g.Targets).ToList();
+            Check(targets.Distinct().Count() == targets.Count, "у расширения один раздел меню " + language);
+            Check(!targets.Contains("*") && !targets.Contains("Directory"), "нет пункта на любых файлах и папках " + language);
+        }
+        Loc.SetLanguage("ru");
+        Check(MenuModel.Build(ffmpeg, tools, ["repack-7z"]).SelectMany(g => g.Items).All(i => i.OperationId != "repack-7z"), "пункт меню отключается");
+        var bare = MenuModel.Build(ffmpeg, new Dictionary<ToolId, ToolStatus>(), []);
+        Check(bare.Where(g => g.Key.StartsWith("Doc.") || g.Key.StartsWith("Archive.")).All(g => g.Items.Single().OperationId == "info"), "без инструментов только сведения");
+        tools[ToolId.SevenZip] = new(ToolId.SevenZip, "x", new Version(23, 1), "");
+        tools[ToolId.Inkscape] = new(ToolId.Inkscape, "x", new Version(1, 2), "");
+        var limited = MenuModel.Build(ffmpeg, tools, []);
+        Check(limited.SelectMany(g => g.Items).All(i => !i.OperationId.StartsWith("repack") && i.OperationId != "img-svg"), "старые версии: нет недоступных пунктов");
+
+        // ---------- Настройки, отложенное применение, закрытие ----------
+        Settings.Folder = New("настройки");
+        File.WriteAllText(Path.Combine(Settings.Folder, "settings.json"),
+            """{"Language":"pl","Theme":"Графит","Accent":"#112233","Transparency":false,"DisabledActions":["mp4"],"SkipReencodeConfirmation":true}""");
+        var live = Settings.Load();
+        Check(live is { Language: "pl", Theme: "Графит", Transparency: false, WindowTransparency: 30, SkipReencodeConfirmation: true }
+            && live.DisabledActions.SequenceEqual(["mp4"]), "настройки 1.2.0 читаются");
+        var draft = new SettingsDraft(live);
+        Check(!draft.IsDirty && draft.TryClose(() => throw new Exception("не должен спрашивать"), () => false), "без изменений без вопроса");
+        draft.Draft.WindowTransparency = 20;
+        draft.Draft.Language = "en";
+        draft.Draft.Accent = null;
+        Check(draft.IsDirty && live is { Language: "pl", WindowTransparency: 30, Accent: "#112233" } && Settings.Load().Language == "pl", "до применения ничего не меняется");
+        Check(!draft.TryClose(() => CloseAnswer.Cancel, () => throw new Exception()) && draft.IsDirty, "Отмена: окно открыто");
+        Check(draft.TryClose(() => CloseAnswer.No, () => throw new Exception()) && live.Language == "pl", "Нет: изменения отброшены");
+        Check(!draft.TryClose(() => CloseAnswer.Yes, () => false), "Да с ошибкой: окно открыто");
+        live.FfmpegDirectory = "изменено в другом окне";
+        Check(draft.TryClose(() => CloseAnswer.Yes, () => { draft.Apply(); return true; }), "Да: применено и закрыто");
+        Check(!draft.IsDirty && live is { Language: "en", WindowTransparency: 20, Accent: null, FfmpegDirectory: "изменено в другом окне" }, "перенесены только изменения");
+        Check(Settings.Load() is { Language: "en", WindowTransparency: 20 }, "настройки сохраняются между запусками");
+        var keep = Settings.Folder;
+        var blocked = Path.Combine(work, "это-файл");
+        File.WriteAllText(blocked, "x");
+        Settings.Folder = blocked;
+        draft.Draft.Language = "ru";
+        try { draft.Apply(); Check(false, "ошибка записи"); }
+        catch (IOException) { Check(draft.IsDirty && draft.Draft.Language == "ru" && live.Language == "en", "при ошибке изменения не потеряны"); }
+        Settings.Folder = keep;
+        File.WriteAllText(Path.Combine(keep, "settings.json"), """{"WindowTransparency":99}""");
+        Check(Settings.Load().WindowTransparency == Settings.MaximumTransparency, "прозрачность ограничена");
+        File.WriteAllText(Path.Combine(keep, "settings.json"), "мусор");
+        Check(Settings.Load().Language == "auto" && File.Exists(Path.Combine(keep, "settings.json.bak")), "повреждённые настройки сохранены в .bak");
+    }
 }
 finally
 {
@@ -392,4 +765,16 @@ return failures.Count == 0 ? 0 : 1;
 sealed class SyncProgress(Action<ConversionProgress> action) : IProgress<ConversionProgress>
 {
     public void Report(ConversionProgress value) => action(value);
+}
+
+static partial class Program
+{
+    static string Flat(string kind, string body, string scripts = "")
+    {
+        var names = new[] { "office", "text", "table", "draw", "script" }
+            .Select(n => $"xmlns:{n}=\"urn:oasis:names:tc:opendocument:xmlns:{n}:1.0\"");
+        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document " + string.Join(' ', names)
+            + " xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\""
+            + $" office:version=\"1.3\" office:mimetype=\"application/vnd.oasis.opendocument.{kind}\">{scripts}<office:body>{body}</office:body></office:document>";
+    }
 }

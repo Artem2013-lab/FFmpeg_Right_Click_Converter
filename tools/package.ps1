@@ -14,7 +14,7 @@ dotnet publish (Join-Path $root 'src/App/App.csproj') -c Release -r win-x64 --se
 if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed' }
 if (-not (Test-Path (Join-Path $app 'FFmpegConverter.exe'))) { throw 'FFmpegConverter.exe was not produced' }
 
-foreach ($name in 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md', 'CHANGELOG.md') {
+foreach ($name in 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md', 'FORMATS.md', 'CHANGELOG.md') {
     Copy-Item (Join-Path $root $name) $app
 }
 # The self-contained exe includes the .NET runtime, so ship its license texts too.

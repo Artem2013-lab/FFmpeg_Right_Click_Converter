@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace FFmpegConverter;
 
-/// <summary>Время в виде «90», «1:30» или «0:01:30.5».</summary>
+/// <summary>Время: показывается как ЧЧ:ММ:СС, при вводе понимаются и краткие «90», «1:30».</summary>
 public static class Timecode
 {
     /// <returns>false, если текст непонятен. Пустая строка — это «не задано».</returns>
@@ -24,7 +24,14 @@ public static class Timecode
         return true;
     }
 
-    public static string Format(double? seconds) => seconds is double s
-        ? TimeSpan.FromSeconds(s).ToString(s >= 3600 ? @"h\:mm\:ss\.FFF" : @"m\:ss\.FFF", CultureInfo.InvariantCulture).TrimEnd('.')
-        : "";
+    /// <summary>Всегда ЧЧ:ММ:СС (доли секунды — только если они есть).</summary>
+    public static string Format(double? seconds)
+    {
+        if (seconds is not double value) return "";
+        var time = TimeSpan.FromMilliseconds(Math.Round(value * 1000));
+        var text = string.Create(CultureInfo.InvariantCulture,
+            $"{(int)time.TotalHours:00}:{time.Minutes:00}:{time.Seconds:00}");
+        return time.Milliseconds == 0 ? text
+            : text + "." + time.Milliseconds.ToString("000", CultureInfo.InvariantCulture).TrimEnd('0');
+    }
 }

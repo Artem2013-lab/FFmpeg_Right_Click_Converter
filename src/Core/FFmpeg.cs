@@ -93,11 +93,14 @@ public sealed class FFmpeg
     private static async Task RemoveBrokenHardwareAsync(string ffmpeg, HashSet<string> encoders, CancellationToken token)
     {
         var hardware = encoders.Where(e => e.EndsWith("_nvenc") || e.EndsWith("_qsv") || e.EndsWith("_amf")).ToList();
-        var results = await Task.WhenAll(hardware.Select(e => RunAsync(ffmpeg,
-            ["-hide_banner", "-v", "error", "-f", "lavfi", "-i", "color=size=640x360:rate=25",
-             "-frames:v", "5", "-pix_fmt", "yuv420p", "-c:v", e, "-f", "null", "-"], token)));
-        for (var i = 0; i < hardware.Count; i++)
-            if (results[i].ExitCode != 0) encoders.Remove(hardware[i]);
+        // По одному: десяток одновременных инициализаций видеокарты может подвесить слабый драйвер.
+        foreach (var encoder in hardware)
+        {
+            var result = await RunAsync(ffmpeg,
+                ["-hide_banner", "-v", "error", "-f", "lavfi", "-i", "color=size=640x360:rate=25",
+                 "-frames:v", "5", "-pix_fmt", "yuv420p", "-c:v", encoder, "-f", "null", "-"], token);
+            if (result.ExitCode != 0) encoders.Remove(encoder);
+        }
     }
 
     public static ProcessStartInfo StartInfo(string file, IEnumerable<string> arguments)
@@ -122,17 +125,24 @@ public sealed class FFmpeg
     {
         using var process = Process.Start(StartInfo(file, arguments))
             ?? throw new ConversionException(Loc.T("Не удалось запустить {0}", file));
+        ChildProcessJob.Attach(process);
         process.StandardInput.Close();
-        var output = process.StandardOutput.ReadToEndAsync(token);
-        var error = process.StandardError.ReadToEndAsync(token);
+        // Зависший ffprobe (повреждённый файл, сетевой диск) не должен висеть бесконечно.
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromMinutes(5));
+        var output = process.StandardOutput.ReadToEndAsync(limit.Token);
+        var error = process.StandardError.ReadToEndAsync(limit.Token);
         try
         {
-            await process.WaitForExitAsync(token);
+            await process.WaitForExitAsync(limit.Token);
             return (process.ExitCode, await output, await error);
         }
         catch (OperationCanceledException)
         {
             process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync(CancellationToken.None);
+            if (!token.IsCancellationRequested)
+                throw new ConversionException(Loc.T("Инструмент не ответил вовремя и был остановлен."));
             throw;
         }
     }

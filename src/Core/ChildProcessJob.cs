@@ -17,10 +17,21 @@ internal static class ChildProcessJob
 
     public static void Attach(Process process)
     {
+        LowerPriority(process);
         if (!OperatingSystem.IsWindows() || Job.Value == IntPtr.Zero) return;
         // Неудача не мешает конвертации: обычная отмена всё равно завершает процесс.
         try { AssignProcessToJobObject(Job.Value, process.Handle); }
         catch (InvalidOperationException) { } // процесс уже успел завершиться
+    }
+
+    // Тяжёлые инструменты не должны отнимать процессор у интерфейса и остальной системы.
+    private static void LowerPriority(Process process)
+    {
+        try { process.PriorityClass = ProcessPriorityClass.BelowNormal; }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            Log.Info("Приоритет процесса не изменён: " + e.Message);
+        }
     }
 
     private static IntPtr Create()

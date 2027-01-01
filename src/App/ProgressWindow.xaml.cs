@@ -47,7 +47,7 @@ public partial class ProgressWindow : Window
             ? Loc.T("Файл {0} из {1}", Math.Min(jobs.Count, jobs.Count(j => j.State is JobState.Done or JobState.Failed or JobState.Cancelled) + 1), jobs.Count)
             : "";
         NameText.Text = shown?.Name ?? (problems.Count > 0 ? Loc.T("Не удалось выполнить") : Loc.T("Подготовка…"));
-        NameText.ToolTip = shown?.Media.Path;
+        NameText.ToolTip = shown?.SourcePath;
 
         ConfirmPanel.Visibility = waiting is null ? Visibility.Collapsed : Visibility.Visible;
         if (waiting is not null)
@@ -57,7 +57,7 @@ public partial class ProgressWindow : Window
             notes.AddRange(waiting.Plan?.Warnings ?? []);
             if (ConversionQueue.MayLackSpace(waiting, out var space)) notes.Add(space);
             ConfirmText.Text = string.Join("\n", notes);
-            SkipBox.Visibility = waiting.Plan?.Warnings.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            SkipBox.Visibility = waiting.Media is not null && waiting.Plan?.Warnings.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
         StageText.Text = running?.Stage
@@ -92,7 +92,12 @@ public partial class ProgressWindow : Window
         if (SkipBox.IsChecked == true && job.Plan?.Warnings.Count == 0)
         {
             _queue.Settings.SkipReencodeConfirmation = true;
-            _queue.Settings.Save();
+            try { _queue.Settings.Save(); }
+            catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
+            {
+                Log.Error("Не удалось сохранить настройки", error);
+                AddError(error.Message);
+            }
             foreach (var other in Jobs.Where(j => j != job && j.State == JobState.Waiting && j.Plan?.Warnings.Count == 0).ToList())
                 _queue.Start(other);
         }
