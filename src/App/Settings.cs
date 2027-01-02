@@ -6,24 +6,43 @@ namespace FFmpegConverter.App;
 
 public sealed class Settings
 {
-    public const int MaximumTransparency = 90;
-    public const int DefaultTransparency = 30;
+    public const int MaximumTransparency = 100;
+    public const int DefaultTransparency = 2;
+    /// <summary>Номер набора значений по умолчанию: старые файлы получают новые значения один раз.</summary>
+    private const int CurrentRevision = 3;
+    /// <summary>Сколько настоящей прозрачности даёт 100% на ползунке (прежние 30%).</summary>
+    public const double TransparencyScale = 0.30;
 
     public string? FfmpegDirectory { get; set; }
     public string? LibreOfficePath { get; set; }
     public string? SevenZipPath { get; set; }
     public string? InkscapePath { get; set; }
     public bool SkipReencodeConfirmation { get; set; }
+    /// <summary>Спрашивать перед действиями, при которых часть данных может потеряться.</summary>
+    public bool ConfirmDataLoss { get; set; } = true;
     /// <summary>"auto" или код языка.</summary>
     public string Language { get; set; } = "auto";
     /// <summary>"system", "light", "dark" или имя пресета оформления.</summary>
     public string Theme { get; set; } = "system";
     /// <summary>null — акцентный цвет Windows (или цвет пресета).</summary>
     public string? Accent { get; set; }
-    /// <summary>Фон Mica (название поля сохранено из 1.2.0).</summary>
+    /// <summary>Не используется с 1.2.0; оставлен, чтобы старый файл настроек сохранялся без потерь.</summary>
     public bool Transparency { get; set; } = true;
-    /// <summary>Прозрачность окон в процентах: 0 — непрозрачные, 90 — почти невидимые.</summary>
+    /// <summary>Положение ползунка прозрачности 0…100; настоящая прозрачность равна значению × TransparencyScale.</summary>
+    [JsonPropertyName("BackgroundTransparency")]
     public int WindowTransparency { get; set; } = DefaultTransparency;
+    /// <summary>Значение из прежней шкалы. Только читается при обновлении настроек.</summary>
+    [JsonPropertyName("WindowTransparency"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? PreviousTransparency { get; set; }
+    /// <summary>Выключенная прозрачность не забывает положение ползунка.</summary>
+    public bool TransparencyEnabled { get; set; } = true;
+    [JsonIgnore]
+    public int EffectiveTransparency => TransparencyEnabled ? WindowTransparency : 0;
+    /// <summary>Обводка выбранной вкладки в окне настроек.</summary>
+    public bool TabOutline { get; set; }
+    public int Revision { get; set; }
+    /// <summary>Подписи вида «.md → .html» в меню Проводника.</summary>
+    public bool ShortMenuNames { get; set; }
     /// <summary>Папка для временных файлов; null — системная.</summary>
     public string? TempFolder { get; set; }
     public bool NotificationSounds { get; set; } = true;
@@ -61,6 +80,18 @@ public sealed class Settings
         Language ??= "auto";
         Theme ??= "system";
         if (!ThemePreset.IsColor(Accent)) Accent = null;
+        if (PreviousTransparency is { } old)
+        {
+            // Прежние 30% были значением по умолчанию и оказались слишком сильными; выбранные вручную
+            // значения сохраняют прежний вид, а всё выше 30% становится новыми 100%.
+            WindowTransparency = old == 30 ? DefaultTransparency
+                : (int)Math.Round(Math.Clamp(old, 0, 100) / TransparencyScale);
+            PreviousTransparency = null;
+        }
+        // Прежние значения по умолчанию (20% до второго набора, 10% во втором) заменяются один раз.
+        else if (Revision < 2 && WindowTransparency == 20 || Revision == 2 && WindowTransparency == 10)
+            WindowTransparency = DefaultTransparency;
+        Revision = CurrentRevision;
         WindowTransparency = Math.Clamp(WindowTransparency, 0, MaximumTransparency);
         DisabledActions ??= [];
         Presets = (Presets ?? []).Where(p => p is not null && p.IsValid()).ToList();
@@ -74,6 +105,7 @@ public sealed class Settings
 
     public void Save()
     {
+        Revision = CurrentRevision;
         Directory.CreateDirectory(Folder);
         // Запись через временный файл: сбой не оставит обрезанные настройки.
         File.WriteAllText(FilePath + ".tmp", JsonSerializer.Serialize(this));

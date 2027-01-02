@@ -1,5 +1,6 @@
 using System.IO;
 using System.IO.Pipes;
+using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Threading;
@@ -18,14 +19,23 @@ public partial class App : Application
     private readonly Queue<string> _gifFiles = new();
     private bool _gifOpen;
     private bool _showingError;
+    private bool _closingAfterErrors;
+    private readonly ErrorStorm _errors = new();
 
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
         DispatcherUnhandledException += (_, args) =>
         {
-            Log.Error("Необработанная ошибка интерфейса", args.Exception);
             args.Handled = true;
+            var (log, storm) = _errors.Register(DateTime.UtcNow, args.Exception.ToString());
+            if (log) Log.Error("Необработанная ошибка интерфейса", args.Exception);
+            if (_closingAfterErrors) return;
+            if (storm)
+            {
+                CloseAfterErrors();
+                return;
+            }
             // Повторяющаяся ошибка таймера не должна открывать бесконечную стопку окон.
             if (_showingError) return;
             _showingError = true;
@@ -39,11 +49,12 @@ public partial class App : Application
         {
             var settings = Settings.Load();
             Loc.SetLanguage(settings.Language);
-            Appearance.ApplyTransparency(settings);
+            Appearance.Prepare();
             Log.Info($"Запуск {typeof(App).Assembly.GetName().Version?.ToString(3)}, {Environment.OSVersion}");
             if (e.Args is ["--uninstall"])
             {
-                Uninstall();
+                Appearance.Apply(settings);
+                _ = UninstallAsync();
                 return;
             }
 
@@ -72,9 +83,14 @@ public partial class App : Application
                 }
                 _mutex.Dispose();
                 _mutex = null;
-                if (await SendAsync(e.Args)) break;
-                if (attempt == 29)
+                var sent = await SendAsync(e.Args);
+                if (sent == true) break;
+                if (sent == false || attempt == 29)
+                {
+                    Log.Error("Уже запущенная копия не отвечает");
                     MessageBox.Show(Loc.T("Уже запущенная копия не отвечает. Закройте её и повторите."), Title);
+                    break;
+                }
             }
             Shutdown();
         }
@@ -84,6 +100,19 @@ public partial class App : Application
             MessageBox.Show(error.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
+    }
+
+    // Окно, которое не может нарисоваться, нельзя закрыть крестиком: программа завершается сама.
+    private void CloseAfterErrors()
+    {
+        _closingAfterErrors = true;
+        Log.Error("Ошибка интерфейса повторяется: программа закрывается");
+        try { _queue?.CancelWhere(_ => true); }
+        catch (Exception error) { Log.Error("Не удалось остановить очередь", error); }
+        MessageBox.Show(Loc.T("Ошибка интерфейса повторяется. Программа сейчас закроется — запустите её снова."),
+            Title, MessageBoxButton.OK, MessageBoxImage.Error);
+        // Запущенные внешние программы завершаются вместе с этой (ChildProcessJob).
+        Environment.Exit(1);
     }
 
     /// <summary>Аргументы: [--op идентификатор] файл… Быстрые операции меню не открывают главное окно.</summary>
@@ -214,36 +243,59 @@ public partial class App : Application
         }
     }
 
-    private void Uninstall()
+    private async Task UninstallAsync()
     {
-        using var running = new Mutex(false, @"Local\" + Instance, out var notRunning);
-        if (!notRunning)
-            MessageBox.Show(Loc.T("Сначала закройте окна FFmpeg Converter."), Title);
-        else if (MessageBox.Show(Loc.T("Удалить FFmpeg Converter и его пункты контекстного меню?\nВаши файлы не затрагиваются."),
-                Title, MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+        // Окна сообщений и прогресса не должны завершить программу раньше времени.
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        try
         {
-            var settings = MessageBox.Show(Loc.T("Удалить также настройки и пресеты оформления программы?"),
-                Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
-            Shell.Uninstall(settings);
-            MessageBox.Show(Loc.T("Программа удалена."), Title);
-            Shell.RemoveFilesAfterExit();
+            using var running = new Mutex(false, @"Local\" + Instance, out var notRunning);
+            if (!notRunning)
+                MessageBox.Show(Loc.T("Сначала закройте окна FFmpeg Converter."), Title);
+            else if (MessageBox.Show(Loc.T("Удалить FFmpeg Converter и его пункты контекстного меню?\nВаши файлы не затрагиваются."),
+                    Title, MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+            {
+                var settings = MessageBox.Show(Loc.T("Удалить также настройки и пресеты оформления программы?"),
+                    Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+                var window = new UninstallWindow();
+                window.Show();
+                await UninstallWindow.RunAsync(settings, window.Report);
+                await Task.Delay(1500);
+                window.Close();
+            }
+        }
+        catch (Exception error)
+        {
+            // Если настройки уже удалены, запись в журнал создала бы их папку заново — но сбой важнее.
+            Log.Error("Удаление не выполнено", error);
+            MessageBox.Show(Loc.T("Не удалось удалить:") + "\n" + error.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error);
         }
         Shutdown();
     }
 
-    private static async Task<bool> SendAsync(string[] args)
+    /// <summary>true — первая копия приняла файлы; false — она не отвечает; null — повторить попытку.</summary>
+    private static async Task<bool?> SendAsync(string[] args)
     {
+        var connected = false;
         try
         {
-            await using var pipe = new NamedPipeClientStream(".", Instance, PipeDirection.Out, PipeOptions.CurrentUserOnly);
+            await using var pipe = new NamedPipeClientStream(".", Instance, PipeDirection.InOut,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
             await pipe.ConnectAsync(2000);
-            await using var writer = new StreamWriter(pipe);
-            await writer.WriteLineAsync(JsonSerializer.Serialize(args));
-            return true;
+            connected = true;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            await pipe.WriteAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(args) + "\n"), timeout.Token);
+            // Без подтверждения запрос мог бы пропасть в копии, которая в этот момент закрывается.
+            var reply = new byte[1];
+            return await pipe.ReadAsync(reply, timeout.Token) == 1 ? true : null;
         }
-        catch (Exception error) when (error is TimeoutException or IOException)
+        catch (OperationCanceledException) when (connected)
         {
             return false;
+        }
+        catch (Exception error) when (error is TimeoutException or IOException or UnauthorizedAccessException)
+        {
+            return null;
         }
     }
 
@@ -253,21 +305,19 @@ public partial class App : Application
         {
             try
             {
-                await using var pipe = new NamedPipeServerStream(Instance, PipeDirection.In, 1,
+                await using var pipe = new NamedPipeServerStream(Instance, PipeDirection.InOut, 1,
                     PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 await pipe.WaitForConnectionAsync();
                 using var reader = new StreamReader(pipe);
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 var line = await reader.ReadLineAsync(timeout.Token);
-                if (line is not null && JsonSerializer.Deserialize<string[]>(line) is { } args)
+                if (line is not null && JsonSerializer.Deserialize<string[]>(line) is { } args
+                    && !Dispatcher.HasShutdownStarted)
                 {
-                    // Ошибка обработки одного запроса не должна останавливать приём следующих.
-                    try { Accept(args); }
-                    catch (Exception error)
-                    {
-                        Log.Error("Не удалось обработать запрос из Проводника", error);
-                        MessageBox.Show(error.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error);
-                    }
+                    // Если отправитель уже не ждёт, запись не удастся и файл не добавится дважды.
+                    await pipe.WriteAsync(new byte[] { 1 }, timeout.Token);
+                    // Обработка идёт отдельно: окно сообщения не должно останавливать приём следующих файлов.
+                    _ = Dispatcher.BeginInvoke(() => Receive(args));
                 }
             }
             catch (Exception error) when (error is IOException or JsonException or OperationCanceledException)
@@ -275,6 +325,17 @@ public partial class App : Application
                 Log.Error("Повреждённое сообщение от второй копии", error);
                 await Task.Delay(100); // повреждённое сообщение не должно останавливать приём следующих
             }
+        }
+    }
+
+    private void Receive(string[] args)
+    {
+        // Ошибка обработки одного запроса не должна останавливать приём следующих.
+        try { Accept(args); }
+        catch (Exception error)
+        {
+            Log.Error("Не удалось обработать запрос из Проводника", error);
+            MessageBox.Show(error.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 

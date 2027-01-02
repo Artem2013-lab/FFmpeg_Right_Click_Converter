@@ -1,6 +1,6 @@
 namespace FFmpegConverter;
 
-public enum FileCategory { Media, Svg, Document, Archive }
+public enum FileCategory { Media, Svg, Document, Archive, Markdown }
 
 /// <summary>Действие над файлом, которое выполняет внешний инструмент (кроме FFmpeg).</summary>
 public sealed record FileOperation(string Id, string Title, FileCategory Category);
@@ -20,6 +20,8 @@ public sealed record ToolTask(string Operation, IReadOnlyList<string> Inputs)
     public int Speckles { get; init; } = 2;
     public bool Smooth { get; init; } = true;
     public bool RemoveBackground { get; init; }
+    /// <summary>Путь FFmpeg для операций, которым он нужен дополнительно (растровые форматы из SVG).</summary>
+    public string? FfmpegPath { get; init; }
 }
 
 /// <summary>
@@ -33,6 +35,10 @@ public interface IFileHandler
     /// <summary>Расширения, файлы с которыми по умолчанию достаются этому обработчику.</summary>
     IReadOnlyList<string> Extensions { get; }
     IReadOnlyList<FileOperation> OperationsFor(string path);
+    /// <summary>false — операция выполняется самой программой или другим инструментом.</summary>
+    bool NeedsTool(string operationId) => true;
+    /// <summary>Что может потеряться при этой операции. Пустой список — предупреждать не о чем.</summary>
+    IReadOnlyList<string> WarningsFor(ToolTask task) => [];
     /// <returns>Путь созданного файла.</returns>
     Task<string> RunAsync(ToolStatus tool, ToolTask task, IProgress<double>? progress, CancellationToken token);
 }
@@ -43,7 +49,7 @@ public static class FileHandlers
     public static readonly FileOperation Info = new("info", "Информация о файле", FileCategory.Media);
 
     public static readonly IReadOnlyList<IFileHandler> All =
-        [new LibreOfficeHandler(), new ArchiveHandler(), new InkscapeHandler()];
+        [new LibreOfficeHandler(), new ArchiveHandler(), new InkscapeHandler(), new MarkdownHandler()];
 
     public static string Extension(string path) => Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
 
@@ -54,7 +60,8 @@ public static class FileHandlers
     /// <summary>Все действия всех обработчиков без повторов.</summary>
     public static IEnumerable<FileOperation> Operations =>
         LibreOfficeHandler.AllOperations.Concat(ArchiveHandler.RepackOperations)
-            .Append(InkscapeHandler.ToPng).Append(InkscapeHandler.Trace);
+            .Concat(InkscapeHandler.SvgOperations).Append(InkscapeHandler.Trace)
+            .Concat(MarkdownHandler.AllOperations);
 
     public static FileOperation? Operation(string? id) => Operations.FirstOrDefault(o => o.Id == id);
 

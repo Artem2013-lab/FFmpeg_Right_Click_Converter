@@ -10,6 +10,8 @@ public partial class InfoWindow : Window
     private readonly ConversionQueue _queue;
     private readonly CancellationTokenSource _closing = new();
     private Task _last = Task.CompletedTask;
+    /// <summary>Разделы отчёта по файлам: общие свойства и появляющиеся позже технические.</summary>
+    private readonly List<string[]> _sections = [];
 
     public InfoWindow(ConversionQueue queue)
     {
@@ -21,29 +23,52 @@ public partial class InfoWindow : Window
 
     public void Add(IEnumerable<string> files)
     {
-        foreach (var file in files) _last = AddAsync(_last, file);
+        foreach (var file in files)
+        {
+            // Общие свойства показываются сразу и не ждут ни FFmpeg, ни других файлов.
+            var section = new[] { "", "" };
+            _sections.Add(section);
+            try
+            {
+                section[0] = FileReport.Basic(file);
+                if (!FileReport.HasTechnical(file)) continue;
+            }
+            catch (Exception error) when (error is ConversionException or IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                Log.Error("Сведения о файле " + file, error);
+                section[0] = Path.GetFileName(file) + Environment.NewLine + error.Message;
+                continue;
+            }
+            section[1] = Loc.T("Читаю технические сведения…");
+            _last = AddAsync(_last, file, section);
+        }
+        Render();
     }
 
     // По одному: выбор сотни файлов не должен запускать сотню ffprobe сразу.
-    private async Task AddAsync(Task previous, string file)
+    private async Task AddAsync(Task previous, string file, string[] section)
     {
         await previous;
         if (_closing.IsCancellationRequested) return;
-        string text;
         try
         {
-            await _queue.ToolsReady;
-            text = await FileReport.BuildAsync(file, _queue.FFmpeg, _closing.Token);
+            // Ждём только поиск FFmpeg: другие программы для сведений не нужны.
+            await _queue.FfmpegSearch.WaitAsync(_closing.Token);
+            section[1] = await FileReport.TechnicalAsync(file, _queue.FFmpeg, _closing.Token);
         }
         catch (OperationCanceledException) { return; }
         catch (Exception error)
         {
-            // Ошибка одного файла показывается вместо его отчёта и записывается в журнал.
+            // Ошибка показывается вместо технических сведений и записывается в журнал.
             Log.Error("Сведения о файле " + file, error);
-            text = Path.GetFileName(file) + Environment.NewLine + error.Message;
+            section[1] = error.Message;
         }
-        ReportBox.Text += (ReportBox.Text.Length > 0 ? Environment.NewLine + new string('─', 30) + Environment.NewLine : "") + text;
+        Render();
     }
+
+    private void Render() => ReportBox.Text = string.Join(
+        Environment.NewLine + new string('─', 30) + Environment.NewLine,
+        _sections.Select(s => s[1].Length == 0 ? s[0] : s[0] + Environment.NewLine + Environment.NewLine + s[1]));
 
     private void Copy_Click(object sender, RoutedEventArgs e)
     {

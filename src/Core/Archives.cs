@@ -15,7 +15,13 @@ public sealed class ArchiveHandler : IFileHandler
         new("repack-7z", "Перепаковать в 7Z", FileCategory.Archive),
         new("repack-zip", "Перепаковать в ZIP", FileCategory.Archive),
         new("repack-tar", "Перепаковать в TAR", FileCategory.Archive),
+        new("repack-targz", "Перепаковать в TAR.GZ", FileCategory.Archive),
+        new("repack-wim", "Перепаковать в WIM", FileCategory.Archive),
     ];
+
+    public static bool IsCompressedTar(string path) =>
+        new[] { ".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".txz" }
+            .Any(e => path.EndsWith(e, StringComparison.OrdinalIgnoreCase));
 
     private const int MaximumEntries = 200_000;
 
@@ -23,18 +29,28 @@ public sealed class ArchiveHandler : IFileHandler
     public ToolId Tool => ToolId.SevenZip;
     public IReadOnlyList<string> Extensions { get; } = ["zip", "7z", "rar", "tar", "gz", "bz2", "xz", "wim", "iso", "tgz", "tbz2", "txz"];
 
-    public IReadOnlyList<FileOperation> OperationsFor(string path) =>
-        RepackOperations.Where(o => o.Id != "repack-" + FileHandlers.Extension(path)).ToList();
+    public IReadOnlyList<FileOperation> OperationsFor(string path)
+    {
+        var name = Path.GetFileName(path).ToLowerInvariant();
+        var current = name.EndsWith(".tar.gz") || name.EndsWith(".tgz") ? "targz" : FileHandlers.Extension(path);
+        return RepackOperations.Where(o => o.Id != "repack-" + current).ToList();
+    }
+
+    public IReadOnlyList<string> WarningsFor(ToolTask task) =>
+        task.Operation is "repack-tar" or "repack-targz" && !task.Inputs[0].EndsWith(".tar", StringComparison.OrdinalIgnoreCase)
+            && !IsCompressedTar(task.Inputs[0])
+            ? [Loc.T("TAR не хранит часть свойств других архивов (комментарии, атрибуты Windows).")] : [];
 
     public static List<string> CreateArguments(string format, int level, string? password, string output)
     {
         if (level is < 0 or > 9) throw new ConversionException(Loc.T("Уровень сжатия должен быть от 0 до 9."));
         var arguments = new List<string> { "a", "-t" + format, "-y", "-bso0", "-bsp1", "-sccUTF-8" };
-        if (format != "tar") arguments.Add("-mx=" + level);
+        // TAR и WIM 7-Zip создаёт без сжатия.
+        if (format is not ("tar" or "wim")) arguments.Add("-mx=" + level);
         if (!string.IsNullOrEmpty(password))
         {
-            if (format == "tar")
-                throw new ConversionException(Loc.T("TAR не поддерживает пароль. Выберите 7Z или ZIP."));
+            if (format is "tar" or "wim")
+                throw new ConversionException(Loc.T("{0} не поддерживает пароль. Выберите 7Z или ZIP.", format.ToUpperInvariant()));
             if (format == "zip" && password.Any(c => c is < ' ' or > '~'))
                 throw new ConversionException(Loc.T("Пароль ZIP может содержать только латинские буквы, цифры и знаки. Для других символов выберите 7Z."));
             arguments.Add("-p" + password);
@@ -60,17 +76,17 @@ public sealed class ArchiveHandler : IFileHandler
         if (stem.EndsWith(".tar", StringComparison.OrdinalIgnoreCase)) stem = stem[..^4];
         stem = string.IsNullOrWhiteSpace(task.Name) ? SafeFiles.Stem(stem, "archive") : task.Name;
         OutputPath.ValidateName(stem);
+        var gzip = format == "targz";
+        if (gzip) format = "tar";
 
         var work = Workspace.Create("arc");
-        var partial = Path.Combine(folder, $"~ffc-{Guid.NewGuid():N}.partial.{format}");
+        var partial = Path.Combine(folder, $"~ffc-{Guid.NewGuid():N}.partial.{(gzip ? "tar.gz" : format)}");
         try
         {
             var content = Path.Combine(work.FullName, "content");
             Directory.CreateDirectory(content);
             var encrypted = await ExtractToAsync(tool, archive, content, task.Password, Part(progress, 0, 0.5), token);
-            var name = Path.GetFileName(archive).ToLowerInvariant();
-            var compressedTar = new[] { ".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".txz" }.Any(name.EndsWith);
-            if (compressedTar && Directory.GetFileSystemEntries(content) is [var single] && File.Exists(single))
+            if (IsCompressedTar(archive) && Directory.GetFileSystemEntries(content) is [var single] && File.Exists(single))
             {
                 var tar = Path.Combine(work.FullName, "content.tar");
                 File.Move(single, tar);
@@ -81,14 +97,24 @@ public sealed class ArchiveHandler : IFileHandler
 
             // Защита паролем не должна пропасть при перепаковке.
             var password = encrypted ? task.Password : null;
-            var result = await SafeFiles.RunAsync(tool.Path!, CreateArguments(format, task.Level, password, partial),
+            // Для TAR.GZ сначала создаётся обычный TAR, затем он сжимается.
+            var created = gzip ? Path.Combine(work.FullName, stem + ".tar") : partial;
+            var result = await SafeFiles.RunAsync(tool.Path!, CreateArguments(format, task.Level, password, created),
                 token, percent: Percent(Part(progress, 0.5, 0.95)), workingDirectory: content);
             // Код 1 — предупреждение (например, файл занят): такой архив неполон и не сохраняется.
-            if (result.ExitCode != 0 || !File.Exists(partial))
+            if (result.ExitCode != 0 || !File.Exists(created))
                 throw new ConversionException(Loc.T("7-Zip не смог создать архив:") + "\n" + result.Error.Trim());
-            await VerifyAsync(tool, partial, content, password, token);
+            await VerifyAsync(tool, created, content, password, token);
+            if (gzip)
+            {
+                var packed = await SafeFiles.RunAsync(tool.Path!, ["a", "-tgzip", "-y", "-bso0", "-bsp1", "-sccUTF-8", "-spd",
+                    "-mx=" + Math.Clamp(task.Level, 1, 9), "--", partial, created], token, workingDirectory: work.FullName);
+                var check = await SafeFiles.RunAsync(tool.Path!, ["t", "-bso0", "-sccUTF-8", "-spd", "--", partial], token);
+                if (packed.ExitCode != 0 || check.ExitCode != 0)
+                    throw new ConversionException(Loc.T("7-Zip не смог создать архив:") + "\n" + packed.Error.Trim());
+            }
             token.ThrowIfCancellationRequested();
-            var output = SafeFiles.Publish(partial, folder, stem, "." + format);
+            var output = SafeFiles.Publish(partial, folder, stem, gzip ? ".tar.gz" : "." + format);
             CopyInternetMark(archive, output);
             progress?.Report(1);
             return output;

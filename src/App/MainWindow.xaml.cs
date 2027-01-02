@@ -280,15 +280,17 @@ public partial class MainWindow : Window
         var task = job.Task!;
         var archive = job.Handler!.Category == FileCategory.Archive;
         ToolPanel.IsEnabled = job.Editable;
-        ToolInfoText.Text = Path.GetFileName(task.Inputs[0]);
-        Fill(OperationBox, job.Handler.OperationsFor(job.SourcePath).Select(o => new Choice(Loc.T(o.Title), o.Id)), task.Operation);
+        ToolInfoText.Text = string.Join("\n", task.Inputs.Take(10).Select(Path.GetFileName))
+            + (task.Inputs.Count > 10 ? "\n…" : "")
+            + string.Concat(job.Warnings.Select(w => "\n⚠ " + w));
+        Fill(OperationBox, _queue.OperationsFor(job).Select(o => new Choice(Loc.T(o.Title), o.Id)), task.Operation);
         Visible(ArchiveOptions, archive);
         Fill(LevelBox, new Choice[]
         {
             new(Loc.T("Без сжатия"), 0), new(Loc.T("Быстрое"), 1), new(Loc.T("Обычное"), 5), new(Loc.T("Максимальное"), 9),
         }, task.Level);
-        Visible(WidthRow, task.Operation == InkscapeHandler.ToPng.Id);
-        Fill(PngWidthBox, new[] { 512, 1024, 2048, 4096 }.Select(w => new Choice(w + " px", w))
+        Visible(WidthRow, InkscapeHandler.IsRaster(task.Operation));
+        Fill(PngWidthBox, new[] { 256, 512, 1024, 2048, 4096, 8192 }.Select(w => new Choice(w + " px", w))
             .Prepend(new Choice(Loc.T("Как в оригинале"), null)), task.Width);
         Visible(TraceOptions, task.Operation == InkscapeHandler.Trace.Id);
         Fill(ColorsBox, new[] { 2, 4, 8, 16, 32 }.Select(c => new Choice(c.ToString(), c)), task.Colors);

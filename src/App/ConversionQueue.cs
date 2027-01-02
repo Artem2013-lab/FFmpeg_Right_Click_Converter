@@ -9,36 +9,53 @@ namespace FFmpegConverter.App;
 /// </summary>
 public sealed class ConversionQueue
 {
-    private Task _incoming;
+    private Task _ffmpegSearch = Task.CompletedTask;
+    private readonly Dictionary<ToolId, Task> _searches = [];
+    private readonly Dictionary<ToolId, ToolStatus> _tools = [];
+    private Task _media = Task.CompletedTask;
+    private CancellationTokenSource _adding = new();
     private bool _running;
     private CancellationTokenSource? _current;
 
     public ConversionQueue()
     {
         Workspace.Root = Settings.TempFolder;
-        ToolsReady = _incoming = FindToolsAsync();
+        ToolsReady = FindToolsAsync();
     }
 
     /// <summary>Первый поиск инструментов.</summary>
     public Task ToolsReady { get; }
-
-    private readonly Dictionary<ToolId, ToolStatus> _tools = [];
 
     public IReadOnlyDictionary<ToolId, ToolStatus> Tools => _tools;
     /// <summary>Спрашивает пароль архива: (имя, пояснение) → пароль или null.</summary>
     public Func<string, string, string?>? AskPassword { get; set; }
 
     /// <summary>Заново ищет все инструменты с учётом путей из настроек.</summary>
-    public async Task FindToolsAsync()
+    public Task FindToolsAsync()
     {
-        await FindFfmpegAsync();
-        var found = await Task.WhenAll(
-            ExternalTools.LocateAsync(ToolId.LibreOffice, Settings.LibreOfficePath),
-            ExternalTools.LocateAsync(ToolId.SevenZip, Settings.SevenZipPath),
-            ExternalTools.LocateAsync(ToolId.Inkscape, Settings.InkscapePath));
-        foreach (var tool in found) _tools[tool.Id] = tool;
+        _ = FindFfmpegAsync();
+        _searches[ToolId.LibreOffice] = FindToolAsync(ToolId.LibreOffice, Settings.LibreOfficePath);
+        _searches[ToolId.SevenZip] = FindToolAsync(ToolId.SevenZip, Settings.SevenZipPath);
+        _searches[ToolId.Inkscape] = FindToolAsync(ToolId.Inkscape, Settings.InkscapePath);
+        return AllFoundAsync();
+    }
+
+    private Task AllFoundAsync() => Task.WhenAll(_searches.Values.Append(_ffmpegSearch));
+
+    // Чтение реестра и запуск программ не должны занимать поток интерфейса.
+    private async Task FindToolAsync(ToolId id, string? configured)
+    {
+        try { _tools[id] = await Task.Run(() => ExternalTools.LocateAsync(id, configured)); }
+        catch (Exception e)
+        {
+            Log.Error("Не удалось проверить " + ExternalTools.Info(id).Name, e);
+            _tools[id] = new ToolStatus(id, null, null, "");
+        }
         Changed?.Invoke();
     }
+
+    /// <summary>Ждёт поиска только той программы, которая нужна задаче.</summary>
+    private Task Searching(ToolId id) => id == ToolId.FFmpeg ? _ffmpegSearch : _searches.GetValueOrDefault(id) ?? Task.CompletedTask;
 
     public ObservableCollection<Job> Jobs { get; } = [];
     public Settings Settings { get; } = Settings.Load();
@@ -65,15 +82,21 @@ public sealed class ConversionQueue
         Changed?.Invoke();
     }
 
-    public Task WhenIdle => _incoming;
+    /// <summary>Завершение поиска FFmpeg (без остальных программ).</summary>
+    public Task FfmpegSearch => _ffmpegSearch;
 
-    public async Task FindFfmpegAsync()
+    public Task WhenIdle => Task.WhenAll(AllFoundAsync(), _media);
+
+    public Task FindFfmpegAsync() => _ffmpegSearch = SearchFfmpegAsync();
+
+    private async Task SearchFfmpegAsync()
     {
         FfmpegStatus = Loc.T("Поиск FFmpeg…");
         Changed?.Invoke();
         try
         {
-            FFmpeg = await FFmpeg.LocateAsync(Settings.FfmpegDirectory);
+            var folder = Settings.FfmpegDirectory;
+            FFmpeg = await Task.Run(() => FFmpeg.LocateAsync(folder));
             FfmpegStatus = FFmpeg?.Version ?? Loc.T("FFmpeg не найден. Установите: winget install Gyan.FFmpeg");
         }
         catch (Exception e)
@@ -86,11 +109,33 @@ public sealed class ConversionQueue
 
     public void Add(string? operationId, string[] files, bool quick)
     {
-        if (files.Length == 0) return;
-        if (quick) PendingQuick += files.Length;
-        _incoming = AddAsync(_incoming, operationId, files, quick);
+        foreach (var file in files)
+        {
+            if (quick) PendingQuick++;
+            _ = AddAsync(operationId, file, quick, _adding.Token);
+        }
         Changed?.Invoke();
     }
+
+    /// <summary>Отменяет чтение файлов, которые ещё не стали задачами.</summary>
+    public void CancelPending()
+    {
+        _adding.Cancel();
+        _adding = new CancellationTokenSource();
+    }
+
+    /// <summary>Действия, которые сейчас можно выполнить с файлом задачи.</summary>
+    public IReadOnlyList<FileOperation> OperationsFor(Job job)
+    {
+        if (job.Task is null || job.Handler is null) return [];
+        var operations = job.Handler.OperationsFor(job.SourcePath);
+        return job.Handler is InkscapeHandler && FileHandlers.Extension(job.SourcePath) == "svg"
+            ? InkscapeHandler.AvailableSvgOperations(Found(ToolId.Inkscape), CanRenderSvg) : operations;
+    }
+
+    private bool Found(ToolId id) => _tools.GetValueOrDefault(id)?.Found == true;
+
+    private bool CanRenderSvg => FFmpeg is not null && (Found(ToolId.Inkscape) || FFmpeg.Decoders.Contains("librsvg"));
 
     /// <summary>Задача с уже выбранными параметрами (окно фрагмента GIF, векторизация из главного окна).</summary>
     public void AddPrepared(Job job)
@@ -100,52 +145,70 @@ public sealed class ConversionQueue
         Start(job);
     }
 
-    private async Task AddAsync(Task previous, string? operationId, string[] files, bool quick)
+    // Преобразования внешними и встроенными средствами не ждут очереди FFprobe и поиска посторонних программ:
+    // один зависший инструмент не должен останавливать остальные пункты меню.
+    private async Task AddAsync(string? operationId, string file, bool quick, CancellationToken token)
     {
-        await previous;
+        try
+        {
+            if (FileHandlers.Extension(file) == "svg")
+                await Task.WhenAll(Searching(ToolId.Inkscape), Searching(ToolId.FFmpeg)).WaitAsync(token);
+            if (CreateToolJob(operationId, file, quick) is { } toolJob)
+            {
+                Jobs.Add(toolJob);
+                // Исходный файл не меняется и ничего не перезаписывается; о возможных потерях сначала спрашиваем.
+                if (quick && (!Settings.ConfirmDataLoss || toolJob.Warnings.Count == 0)) Start(toolJob);
+                return;
+            }
+            // FFprobe читает файлы по очереди, чтобы порядок задач совпадал с порядком выбора.
+            var previous = _media;
+            var next = AddMediaAsync(previous, operationId, file, quick, token);
+            _media = next.ContinueWith(_ => { }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            await next;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception e)
+        {
+            Log.Error("Не удалось добавить " + file, e);
+            AddFailed?.Invoke($"{Path.GetFileName(file)}\n{e.Message}", quick);
+        }
+        finally
+        {
+            if (quick) PendingQuick--;
+            Changed?.Invoke();
+        }
+    }
+
+    private async Task AddMediaAsync(Task previous, string? operationId, string file, bool quick, CancellationToken token)
+    {
+        await previous.WaitAsync(token);
+        await Searching(ToolId.FFmpeg).WaitAsync(token);
         if (FFmpeg is null) await FindFfmpegAsync();
         var operation = Presets.Operations.FirstOrDefault(o => o.Id == operationId);
-        foreach (var file in files)
-        {
-            try
-            {
-                if (CreateToolJob(operationId, file, quick) is { } toolJob)
-                {
-                    Jobs.Add(toolJob);
-                    if (quick) Start(toolJob); // исходный файл не меняется и ничего не перезаписывается
-                    continue;
-                }
-                if (FFmpeg is null)
-                    throw new ConversionException(Loc.T("FFmpeg не найден. Установите его (winget install Gyan.FFmpeg) или укажите папку: «Настройки» → «Инструменты»."));
-                if (FileHandlers.Extension(file) == "svg" && FileHandlers.SvgUnavailable(FFmpeg, null) is { } reason)
-                    throw new ConversionException(reason);
-                var media = await MediaInfo.ProbeAsync(FFmpeg, file);
-                var job = new Job { Media = media, Quick = quick, Options = Presets.OptionsFor(operationId, media, FFmpeg) };
-                Recalculate(job);
-                if (job.Plan is null && quick) throw new ConversionException(job.PlanError ?? Loc.T("Настройки некорректны."));
-                Jobs.Add(job);
+        if (FFmpeg is null)
+            throw new ConversionException(Loc.T("FFmpeg не найден. Установите его (winget install Gyan.FFmpeg) или укажите папку: «Настройки» → «Инструменты»."));
+        if (FileHandlers.Extension(file) == "svg" && FileHandlers.SvgUnavailable(FFmpeg, null) is { } reason)
+            throw new ConversionException(reason);
+        var media = await MediaInfo.ProbeAsync(FFmpeg, file, token);
+        var job = new Job { Media = media, Quick = quick, Options = Presets.OptionsFor(operationId, media, FFmpeg) };
+        Recalculate(job);
+        if (job.Plan is null && quick) throw new ConversionException(job.PlanError ?? Loc.T("Настройки некорректны."));
+        Jobs.Add(job);
 
-                // Быстрый пункт стартует сам, если терять нечего; иначе ждёт подтверждения.
-                if (operation is { OpensSettings: false } && job.Plan is { } plan && plan.Warnings.Count == 0
-                    && (!plan.Reencodes || Settings.SkipReencodeConfirmation) && !MayLackSpace(job, out _))
-                    Start(job);
-            }
-            catch (Exception e)
-            {
-                Log.Error("Не удалось добавить " + file, e);
-                AddFailed?.Invoke($"{Path.GetFileName(file)}\n{e.Message}", quick);
-            }
-            finally
-            {
-                if (quick) PendingQuick--;
-                Changed?.Invoke();
-            }
-        }
+        // Быстрый пункт стартует сам, если терять нечего; иначе ждёт подтверждения.
+        // С отключёнными предупреждениями вопрос задаётся только о нехватке места.
+        if (operation is { OpensSettings: false } && job.Plan is { } plan
+            && (!Settings.ConfirmDataLoss
+                || plan.Warnings.Count == 0 && (!plan.Reencodes || Settings.SkipReencodeConfirmation))
+            && !MayLackSpace(job, out _))
+            Start(job);
     }
 
     /// <summary>null — файл обрабатывает FFmpeg.</summary>
     private Job? CreateToolJob(string? operationId, string file, bool quick)
     {
+        if (operationId == MenuModel.SvgOptions) (operationId, quick) = (null, false);
         var operation = FileHandlers.Operation(operationId);
         IFileHandler? handler;
         if (operation is not null) handler = FileHandlers.For(operation);
@@ -153,8 +216,8 @@ public sealed class ConversionQueue
         else
         {
             handler = FileHandlers.Find(file);
-            // SVG: Inkscape, если он есть; иначе FFmpeg с librsvg.
-            if (handler?.Category == FileCategory.Svg && _tools.GetValueOrDefault(ToolId.Inkscape)?.Found != true)
+            // Без Inkscape и без поддержки SVG в FFmpeg обычный путь покажет понятную ошибку.
+            if (handler?.Category == FileCategory.Svg && !CanRenderSvg && !Found(ToolId.Inkscape))
                 return null;
         }
         if (handler is null) return null;
@@ -258,6 +321,8 @@ public sealed class ConversionQueue
         job.State = JobState.Running;
         Changed?.Invoke();
         var clock = Stopwatch.StartNew();
+        var what = $"{job.Task?.Operation ?? job.Options.Format}: {job.Name}";
+        Log.Info("Задача начата: " + what);
         var progress = new Progress<ConversionProgress>(p =>
         {
             if (job.State != JobState.Running) return;
@@ -318,6 +383,7 @@ public sealed class ConversionQueue
         finally
         {
             job.Indeterminate = false;
+            Log.Info($"Задача завершена ({job.State}) за {clock.Elapsed.TotalSeconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} с: {what}");
             _current = null;
             Current = null;
             Changed?.Invoke();
@@ -327,8 +393,12 @@ public sealed class ConversionQueue
     private async Task RunToolAsync(Job job, CancellationToken token)
     {
         var handler = job.Handler!;
-        var tool = _tools.GetValueOrDefault(handler.Tool);
-        if (tool?.Found != true)
+        if (handler is InkscapeHandler)
+            await System.Threading.Tasks.Task.WhenAll(Searching(ToolId.Inkscape), Searching(ToolId.FFmpeg)).WaitAsync(token);
+        else if (handler.NeedsTool(job.Task!.Operation))
+            await Searching(handler.Tool).WaitAsync(token);
+        var tool = _tools.GetValueOrDefault(handler.Tool) ?? new ToolStatus(handler.Tool, null, null, "");
+        if (handler.NeedsTool(job.Task!.Operation) && !tool.Found)
             throw new ConversionException(Loc.T("{0} не найден. Откройте «Настройки» → «Инструменты».", ExternalTools.Info(handler.Tool).Name));
         job.Stage = Loc.T("Конвертация");
         job.Indeterminate = true; // LibreOffice и Inkscape не сообщают проценты
@@ -341,7 +411,7 @@ public sealed class ConversionQueue
             job.Percent = value * 100;
             Changed?.Invoke();
         });
-        var task = job.Task!;
+        var task = job.Task! with { FfmpegPath = FFmpeg?.FfmpegPath };
         while (true)
         {
             try

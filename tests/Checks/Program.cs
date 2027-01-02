@@ -403,12 +403,17 @@ try
             Check(FileHandlers.Find(name)?.Category == category, "обработчик " + name);
         Check(FileHandlers.Find("a.mp4") is null, "видео обрабатывает FFmpeg");
         var office = FileHandlers.Find("a.docx")!;
-        Check(office.OperationsFor("a.pdf").Select(o => o.Id).SequenceEqual(["pdf-docx", "pdf-txt"]), "PDF → DOCX и TXT");
-        Check(office.OperationsFor("a.txt").Select(o => o.Id).SequenceEqual(["doc-pdf", "doc-docx", "doc-odt", "doc-rtf"]), "TXT → PDF и DOCX");
+        Check(office.OperationsFor("a.pdf").Select(o => o.Id).SequenceEqual(["pdf-docx", "pdf-txt", "pdf-md"]), "PDF → DOCX, TXT и Markdown");
+        Check(office.OperationsFor("a.txt").Select(o => o.Id).SequenceEqual(["doc-pdf", "doc-docx", "doc-odt", "doc-rtf", "txt-md", "txt-html"]), "TXT → PDF, DOCX и Markdown");
         Check(office.OperationsFor("a.docx").All(o => o.Id != "doc-docx"), "нет преобразования в тот же формат");
         Check(office.OperationsFor("a.doc").Any(o => o.Id == "doc-docx") && office.OperationsFor("a.xlsx").Any(o => o.Id == "calc-ods"), "приоритетные операции");
         Check(!ArchiveHandler.RepackOperations.Any(o => o.Id.Contains("rar")), "RAR не создаётся");
-        Check(new ArchiveHandler().OperationsFor("a.zip").Select(o => o.Id).SequenceEqual(["repack-7z", "repack-tar"]), "нет перепаковки в тот же формат");
+        Check(new ArchiveHandler().OperationsFor("a.zip").Select(o => o.Id).SequenceEqual(["repack-7z", "repack-tar", "repack-targz", "repack-wim"]), "нет перепаковки в тот же формат");
+        Check(new ArchiveHandler().OperationsFor("a.tar").Select(o => o.Id).SequenceEqual(["repack-7z", "repack-zip", "repack-targz", "repack-wim"]), "действия для TAR");
+        Check(new ArchiveHandler().OperationsFor("a.tar.gz").Select(o => o.Id).SequenceEqual(["repack-7z", "repack-zip", "repack-tar", "repack-wim"]), "действия для TAR.GZ");
+        Check(new ArchiveHandler().OperationsFor("a.wim").All(o => o.Id != "repack-wim"), "WIM не перепаковывается в WIM");
+        Refused(() => ArchiveHandler.CreateArguments("wim", 5, "секрет", "a.wim"), "WIM без пароля");
+        Check(FileHandlers.Operations.All(o => o.Id != "unpack" && !o.Id.StartsWith("pack-")), "распаковки и упаковки нет");
         Check(FileHandlers.Operations.Select(o => o.Id).Concat(Presets.Operations.Select(o => o.Id)).GroupBy(i => i).All(g => g.Count() == 1), "идентификаторы действий уникальны");
 
         // ---------- Обнаружение ----------
@@ -453,16 +458,45 @@ try
         var report = new System.Text.StringBuilder();
         FileReport.Append(report, """{"format":{"format_name":"mov,mp4","duration":"135.5","bit_rate":"1500000"},"streams":[{"index":0,"codec_type":"video","codec_name":"hevc","width":1920,"height":1080,"avg_frame_rate":"30000/1001","color_transfer":"smpte2084"},{"index":1,"codec_type":"audio","codec_name":"aac","channels":2,"tags":{"language":"pol","title":"a\nb"}}]}""");
         var described = report.ToString();
-        Check(described.Contains("hevc") && described.Contains("aac") && described.Contains("1920×1080") && described.Contains("00:02:15.5")
+        Check(described.Contains("H.265 (HEVC)") && described.Contains("AAC") && described.Contains("1920×1080") && described.Contains("00:02:15.5")
             && described.Contains("HDR: ") && described.Contains("pol") && described.Contains("a b"), "отчёт о дорожках: " + described);
         if (ffmpeg is not null)
         {
             var real = await FileReport.BuildAsync(clip, ffmpeg);
-            Check(real.Contains("h264", StringComparison.OrdinalIgnoreCase) || real.Contains("mpeg4", StringComparison.OrdinalIgnoreCase), "кодек настоящего видео");
+            Check(real.Contains("H.264 (AVC)") || real.Contains("MPEG-4 Part 2"), "кодек настоящего видео: " + real);
+            Check(real.StartsWith(FileReport.Basic(clip)), "сначала общие свойства, затем технические");
         }
         var note = Path.Combine(work, "note.txt");
         File.WriteAllText(note, "не видео");
         Check(!(await FileReport.BuildAsync(note, ffmpeg)).Contains(Loc.T("Кодек")), "для текста ffprobe не запускается");
+        var basic = FileReport.Basic(note);
+        Check(basic.Contains("note.txt") && basic.Contains(work + Path.DirectorySeparatorChar) && basic.Contains("TXT")
+            && basic.Split('\n').Length == 5 && !FileReport.HasTechnical(note), "общие свойства: " + basic);
+        Check(FileReport.CodecName("h264") == "H.264 (AVC)" && FileReport.CodecName("pcm_s16le") == "PCM (s16le)" && FileReport.CodecName("xyz") == "XYZ", "названия кодеков");
+
+        Check(Markdown.ToHtml("[`код`](http://a) и [**b**](http://c)").Contains("<a href=\"http://a\"><code>код</code></a>"), "код внутри ссылки не теряется");
+        using (var stopped = new CancellationTokenSource())
+        {
+            stopped.Cancel();
+            try { Markdown.ToHtml("# a", token: stopped.Token); Check(false, "разбор отменяется"); }
+            catch (OperationCanceledException) { Check(true, "разбор отменяется"); }
+        }
+        if (!OperatingSystem.IsWindows())
+        {
+            // Инструмент завершился, но его дочерний процесс держит канал вывода открытым.
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var held = await SafeFiles.RunAsync("/bin/sh", ["-c", "echo готово; sleep 40 &"], default);
+            Check(held.ExitCode == 0 && held.Output.Contains("готово") && clock.Elapsed.TotalSeconds < 25, "открытый канал не подвешивает программу");
+            clock.Restart();
+            try { await SafeFiles.RunAsync("/bin/sh", ["-c", "sleep 40"], default, TimeSpan.FromSeconds(1)); Check(false, "ограничение времени"); }
+            catch (ConversionException) { Check(clock.Elapsed.TotalSeconds < 20, "ограничение времени"); }
+        }
+
+        Check(new MarkdownHandler().OperationsFor("a.html").Select(o => o.Id).SequenceEqual(["html-md", "html-txt", "html-pdf", "html-docx", "html-odt"]), "действия для HTML");
+        var plainPage = Path.Combine(work, "строки & <знаки>.txt");
+        File.WriteAllText(plainPage, "\n  <b>не тег</b>\r\nвторая");
+        var asHtml = File.ReadAllText(await new LibreOfficeHandler().RunAsync(new(ToolId.LibreOffice, null, null, ""), new("txt-html", [plainPage]), null, default));
+        Check(asHtml.Contains("<pre>\n\n  &lt;b&gt;не тег&lt;/b&gt;\nвторая</pre>") && asHtml.Contains("&lt;знаки&gt;") == OperatingSystem.IsLinux(), "TXT → HTML без LibreOffice: " + asHtml);
 
         var profile = LibreOfficeHandler.ProfileSettings();
         Check(profile.Contains("DisableMacrosExecution") && profile.Contains("BlockUntrustedRefererLinks"), "профиль запрещает макросы и ссылки");
@@ -525,6 +559,24 @@ try
             Check(back.EndsWith("набор (2).zip") && await Contents(back) == expected, "7Z → ZIP без перезаписи");
             var tar = await archive.RunAsync(sevenZip, new("repack-tar", [zipPath]), null, default);
             Check(await Contents(tar) == expected, "ZIP → TAR");
+
+            // ---------- TAR и TAR.GZ ----------
+            var tarHash = Hash(tar);
+            var gzFromTar = await archive.RunAsync(sevenZip, new("repack-targz", [tar]), null, default);
+            Check(gzFromTar.EndsWith("набор.tar.gz") && File.ReadAllBytes(gzFromTar) is [0x1F, 0x8B, ..], "TAR → TAR.GZ");
+            var tarFromGz = await archive.RunAsync(sevenZip, new("repack-tar", [gzFromTar]), null, default);
+            Check(await Contents(tarFromGz) == expected, "TAR.GZ → TAR");
+            Check(Hash(tar) == tarHash, "исходный TAR не изменён");
+
+            // ---------- WIM из всех остальных форматов и обратно ----------
+            foreach (var input in new[] { zipPath, sevenZ, tar, gzFromTar })
+            {
+                var before = Hash(input);
+                var wim = await archive.RunAsync(sevenZip, new("repack-wim", [input]) { Folder = New("wim-" + Guid.NewGuid().ToString("N")[..4]) }, null, default);
+                Check(wim.EndsWith(".wim") && File.ReadAllBytes(wim) is [(byte)'M', (byte)'S', (byte)'W', (byte)'I', (byte)'M', ..]
+                    && await Contents(wim) == expected && Hash(input) == before, "в WIM: " + Path.GetFileName(input));
+                Check(await Contents(await archive.RunAsync(sevenZip, new("repack-zip", [wim]), null, default)) == expected, "из WIM: " + Path.GetFileName(input));
+            }
             Check(Hash(zipPath) == zipHash, "исходный архив не изменён");
             Check(!Directory.EnumerateFileSystemEntries(temporary).Any(), "временная папка очищена");
 
@@ -623,7 +675,7 @@ try
                         {
                             ".pdf" => head.AsSpan().StartsWith("%PDF"u8),
                             ".rtf" => head.AsSpan().StartsWith("{\\rtf"u8),
-                            ".txt" => File.ReadAllText(output).Contains("Zażółć"),
+                            ".txt" or ".md" or ".html" => File.ReadAllText(output).Contains("Zażółć"),
                             _ => head.AsSpan().StartsWith("PK"u8),
                         };
                         Check(valid && Hash(input) == before, label);
@@ -677,6 +729,101 @@ try
             File.WriteAllText(drawing, "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'><rect width='20' height='20' fill='red'/></svg>");
             var png = await new InkscapeHandler().RunAsync(inkscape, new("svg-png", [drawing]), null, default);
             Check((await MediaInfo.ProbeAsync(ffmpeg!, png)).Video.First() is { Width: 40, Height: 20 }, "SVG через Inkscape");
+            var svgHandler = new InkscapeHandler();
+            var drawingHash = Hash(drawing);
+            foreach (var format in new[] { "jpg", "webp", "bmp", "tiff" })
+            {
+                var made = await svgHandler.RunAsync(inkscape, new("svg-" + format, [drawing]) { Width = 80, FfmpegPath = ffmpeg!.FfmpegPath }, null, default);
+                Check((await MediaInfo.ProbeAsync(ffmpeg!, made)).Video.First() is { Width: 80, Height: 40 }, "SVG → " + format);
+            }
+            var icon = File.ReadAllBytes(await svgHandler.RunAsync(inkscape, new("svg-ico", [drawing]) { FfmpegPath = ffmpeg!.FfmpegPath }, null, default));
+            Check(icon is [0, 0, 1, 0, 7, 0, 16, 16, ..], "SVG → ICO с семью размерами");
+            var vector = await svgHandler.RunAsync(inkscape, new("svg-pdf", [drawing]), null, default);
+            Check(File.ReadAllBytes(vector) is [(byte)'%', (byte)'P', (byte)'D', (byte)'F', ..], "SVG → PDF");
+            var eps = await svgHandler.RunAsync(inkscape, new("svg-eps", [drawing]), null, default);
+            Check(File.ReadAllText(eps).StartsWith("%!PS"), "SVG → EPS");
+            Check(Hash(drawing) == drawingHash, "исходный SVG не изменён");
+            if (ffmpeg!.Decoders.Contains("librsvg"))
+            {
+                var without = await svgHandler.RunAsync(new(ToolId.Inkscape, null, null, ""), new("svg-webp", [drawing]) { Width = 60, FfmpegPath = ffmpeg.FfmpegPath }, null, default);
+                Check((await MediaInfo.ProbeAsync(ffmpeg, without)).Video.First() is { Width: 60, Height: 30 }, "SVG → WEBP без Inkscape");
+            }
+            else Console.WriteLine("SKIP SVG без Inkscape: в FFmpeg нет librsvg");
+            var broken = Path.Combine(Path.GetDirectoryName(drawing)!, "битый.svg");
+            File.WriteAllText(broken, "<svg");
+            await Throws<ConversionException>(() => svgHandler.RunAsync(inkscape, new("svg-png", [broken]), null, default), "повреждённый SVG");
+            var odd = Path.Combine(Path.GetDirectoryName(drawing)!, "сложный.svg");
+            File.WriteAllText(odd, "<svg xmlns='http://www.w3.org/2000/svg'><script/><image href='other.png'/></svg>");
+            Check(InkscapeHandler.Inspect(odd).Count == 2 && svgHandler.WarningsFor(new("svg-jpg", [drawing])).Count == 1, "предупреждения о SVG");
+        }
+
+        // ---------- Markdown ----------
+        const string Sample = "# Заголовок\n\nАбзац с **жирным**, *курсивом* и [ссылкой](https://example.com/a?b=1&c=2).\n\n- один\n- два\n    1. вложенный\n\n| Имя | Цена |\n| --- | ---: |\n| чай | 5 |\n\n```\n<tag> & **не разметка**\n```\n\n> цитата\n\n- [x] готово\n";
+        var html = Markdown.ToHtml(Sample);
+        Check(html.Contains("<h1>Заголовок</h1>") && html.Contains("<strong>жирным</strong>") && html.Contains("<em>курсивом</em>")
+            && html.Contains("<a href=\"https://example.com/a?b=1&amp;c=2\">ссылкой</a>") && html.Contains("<ol>") && html.Contains("align=\"right\"")
+            && html.Contains("&lt;tag&gt; &amp; **не разметка**") && html.Contains("<blockquote>") && html.Contains("☑"), "Markdown → HTML: " + html);
+        var returned = Markdown.FromHtml(html);
+        Check(returned.Contains("# Заголовок") && returned.Contains("**жирным**") && returned.Contains("*курсивом*")
+            && returned.Contains("(https://example.com/a?b=1&c=2)") && returned.Contains("- один") && returned.Contains("\n  1. вложенный")
+            && returned.Contains("| чай | 5 |") && returned.Contains("<tag> & **не разметка**") && returned.Contains("> цитата"), "HTML → Markdown: " + returned);
+        Check(Markdown.ToHtml(returned).Contains("<table"), "повторный разбор сохраняет таблицу");
+        var plainText = Markdown.ToPlainText(Sample);
+        Check(plainText.Contains("Заголовок") && plainText.Contains("• один") && plainText.Contains("чай\t5") && !plainText.Contains("](")
+            && plainText.Contains("https://example.com"), "Markdown → TXT: " + plainText);
+        var fromText = Markdown.FromText("Цена *не* курсив\n# не заголовок\n\n• пункт\n1. первый");
+        Check(!Markdown.ToHtml(fromText).Contains("<em>") && !Markdown.ToHtml(fromText).Contains("<h1>")
+            && Markdown.ToHtml(fromText).Contains("<li>"), "TXT → Markdown: " + fromText);
+        var hostileHtml = Markdown.ToHtml("<script>alert(1)</script> [x](javascript:alert(1)) ![y](file:///etc/passwd)", _ => null);
+        Check(!hostileHtml.Contains("<script") && !hostileHtml.Contains("javascript:") && !hostileHtml.Contains("passwd"), "опасная разметка не проходит: " + hostileHtml);
+        Check(!Markdown.FromHtml("<style>b{}</style><script>x()</script><a href='javascript:1'>t</a>").Contains("x()"), "скрипты HTML не переносятся");
+        var stressClock = System.Diagnostics.Stopwatch.StartNew();
+        foreach (var stress in new[] { new string('>', 3000), new string('[', 20000), new string('*', 20000), string.Concat(Enumerable.Repeat("<div>", 5000)), new string('<', 20000) })
+            try { Markdown.ToPlainText(stress); Markdown.FromHtml(stress); }
+            catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { }
+        Check(stressClock.Elapsed < TimeSpan.FromSeconds(60), "странный ввод не подвешивает разбор: " + stressClock.Elapsed);
+
+        var notes = New("markdown");
+        var markdownFile = Path.Combine(notes, "заметка.md");
+        File.WriteAllText(markdownFile, Sample);
+        File.WriteAllText(Path.Combine(notes, "secret.txt"), "x");
+        Check(MarkdownHandler.LocalPicture(notes, "../a.png") is null && MarkdownHandler.LocalPicture(notes, "http://x/a.png") is null
+            && MarkdownHandler.LocalPicture(notes, "secret.txt") is null, "чужие картинки не берутся");
+        var markdownHandler = new MarkdownHandler();
+        var markdownHash = Hash(markdownFile);
+        var none = new ToolStatus(ToolId.LibreOffice, null, null, "");
+        var htmlFile = await markdownHandler.RunAsync(none, new("md-html", [markdownFile]), null, default);
+        var txtFile = await markdownHandler.RunAsync(none, new("md-txt", [markdownFile]), null, default);
+        Check(File.ReadAllText(htmlFile).Contains("<table") && File.ReadAllText(txtFile).Contains("• два"), "MD → HTML и TXT без инструментов");
+        var mdAgain = await markdownHandler.RunAsync(none, new("html-md", [htmlFile]), null, default);
+        Check(mdAgain.EndsWith("заметка (2).md") && File.ReadAllText(mdAgain).Contains("# Заголовок") && Hash(markdownFile) == markdownHash, "HTML → MD без перезаписи");
+        var office2 = new LibreOfficeHandler();
+        var textFile = Path.Combine(notes, "простой.txt");
+        File.WriteAllText(textFile, "Первая строка\n- пункт");
+        Check(File.ReadAllText(await office2.RunAsync(none, new("txt-md", [textFile]), null, default)).Contains("- пункт"), "TXT → MD без LibreOffice");
+        var suite = await ExternalTools.LocateAsync(ToolId.LibreOffice, null);
+        if (!suite.Found) Console.WriteLine("SKIP LibreOffice: Markdown → PDF/DOCX");
+        else
+        {
+            var pdf = await markdownHandler.RunAsync(suite, new("md-pdf", [markdownFile]), null, default);
+            var docx = await markdownHandler.RunAsync(suite, new("md-docx", [markdownFile]), null, default);
+            var odt = await markdownHandler.RunAsync(suite, new("md-odt", [markdownFile]), null, default);
+            Check(File.ReadAllBytes(pdf) is [(byte)'%', (byte)'P', (byte)'D', (byte)'F', ..] && File.Exists(odt), "MD → PDF и ODT");
+            var pageHash = Hash(htmlFile);
+            foreach (var target in new[] { "pdf", "docx", "odt" })
+            {
+                var made = await markdownHandler.RunAsync(suite, new("html-" + target, [htmlFile]), null, default);
+                var start = File.ReadAllBytes(made).AsSpan();
+                Check(made.EndsWith("." + target) && (target == "pdf" ? start.StartsWith("%PDF"u8) : start.StartsWith("PK"u8))
+                    && Hash(htmlFile) == pageHash, "HTML → " + target);
+                if (target != "docx") continue;
+                var read = File.ReadAllText(await office2.RunAsync(suite, new("doc-md", [made]), null, default));
+                Check(read.Contains("# Заголовок") && read.Contains("чай"), "HTML → DOCX сохраняет содержимое: " + read);
+            }
+            var fromPdf = File.ReadAllText(await office2.RunAsync(suite, new("pdf-md", [pdf]), null, default));
+            Check(fromPdf.Contains("# Заголовок") && fromPdf.Contains("жирным") && fromPdf.Contains("чай"), "PDF → MD: " + fromPdf);
+            var fromDocx = File.ReadAllText(await office2.RunAsync(suite, new("doc-md", [docx]), null, default));
+            Check(fromDocx.Contains("# Заголовок") && fromDocx.Contains("**жирным**") && fromDocx.Contains("чай") && fromDocx.Contains("| "), "DOCX → MD: " + fromDocx);
         }
 
         // ---------- Кадр для окна GIF, временная папка с «%» ----------
@@ -710,12 +857,30 @@ try
             Check(menu.All(g => g.Items.Count <= 16), "не больше 16 пунктов " + language);
             var targets = menu.SelectMany(g => g.Targets).ToList();
             Check(targets.Distinct().Count() == targets.Count, "у расширения один раздел меню " + language);
-            Check(!targets.Contains("*") && !targets.Contains("Directory"), "нет пункта на любых файлах и папках " + language);
+            Check(menu.All(g => g.Items.All(i => i.OperationId != "unpack" && !i.OperationId.StartsWith("pack-")))
+                && !targets.Contains("*") && !targets.Contains("Directory"), "нет распаковки и упаковки " + language);
+
+            // Короткие названия: те же пункты и расширения, другие только подписи.
+            var brief = MenuModel.Build(ffmpeg, tools, [], shortNames: true);
+            var pairs = menu.SelectMany(g => g.Targets.SelectMany(t => g.Items.Select(i => t + " " + i.OperationId))).Order().ToList();
+            var briefPairs = brief.SelectMany(g => g.Targets.SelectMany(t => g.Items.Select(i => t + " " + i.OperationId))).Order().ToList();
+            Check(pairs.SequenceEqual(briefPairs), "короткие названия не меняют действия " + language);
+            Check(brief.Select(g => g.Key).Distinct().Count() == brief.Count && brief.All(g => g.Targets.Count == 1), "раздел на расширение " + language);
+            string Brief(string extension, string id) => brief.Single(g => g.Targets[0] == extension).Items.Single(i => i.OperationId == id).Title;
+            Check(Brief("md", "md-html") == ".md → .html" && Brief("docx", "doc-pdf") == ".docx → .pdf" && Brief("mkv", "mp4") == ".mkv → .mp4"
+                && Brief("zip", "repack-wim") == ".zip → .wim" && Brief("tar", "repack-targz") == ".tar → .tar.gz"
+                && Brief("svg", "svg-png") == ".svg → .png" && Brief("png", "img-svg") == ".png → .svg"
+                && Brief("wav", "to-aac") == ".wav → .m4a" && Brief("xlsx", "calc-pdf") == ".xlsx → .pdf" && Brief("html", "html-md") == ".html → .md",
+                "короткие названия " + language);
+            // Длинным остаётся только то, у чего результат заранее не один.
+            var kept = brief.SelectMany(g => g.Items).Where(i => !i.Title.StartsWith('.')).Select(i => i.OperationId).Distinct().ToList();
+            Check(kept.All(id => id is "info" or "extract" or "svg-options" or "vcodec" or "acodec" or "resize" or "compress"
+                or "vsettings" or "bitrate" or "asettings" or "iquality" or "iresize" or "isettings"), "без короткого названия: " + string.Join(", ", kept));
         }
         Loc.SetLanguage("ru");
         Check(MenuModel.Build(ffmpeg, tools, ["repack-7z"]).SelectMany(g => g.Items).All(i => i.OperationId != "repack-7z"), "пункт меню отключается");
         var bare = MenuModel.Build(ffmpeg, new Dictionary<ToolId, ToolStatus>(), []);
-        Check(bare.Where(g => g.Key.StartsWith("Doc.") || g.Key.StartsWith("Archive.")).All(g => g.Items.Single().OperationId == "info"), "без инструментов только сведения");
+        Check(bare.Where(g => g.Key.StartsWith("Doc.") || g.Key.StartsWith("Archive.")).All(g => g.Items.All(i => i.OperationId is "info" or "txt-md" or "txt-html")), "без инструментов только то, что умеет сама программа");
         tools[ToolId.SevenZip] = new(ToolId.SevenZip, "x", new Version(23, 1), "");
         tools[ToolId.Inkscape] = new(ToolId.Inkscape, "x", new Version(1, 2), "");
         var limited = MenuModel.Build(ffmpeg, tools, []);
@@ -726,21 +891,23 @@ try
         File.WriteAllText(Path.Combine(Settings.Folder, "settings.json"),
             """{"Language":"pl","Theme":"Графит","Accent":"#112233","Transparency":false,"DisabledActions":["mp4"],"SkipReencodeConfirmation":true}""");
         var live = Settings.Load();
-        Check(live is { Language: "pl", Theme: "Графит", Transparency: false, WindowTransparency: 30, SkipReencodeConfirmation: true }
+        Check(live is { Language: "pl", Theme: "Графит", Transparency: false, WindowTransparency: Settings.DefaultTransparency, TransparencyEnabled: true, TabOutline: false, ShortMenuNames: false, SkipReencodeConfirmation: true }
             && live.DisabledActions.SequenceEqual(["mp4"]), "настройки 1.2.0 читаются");
         var draft = new SettingsDraft(live);
+        Check(live.ConfirmDataLoss, "предупреждения о потерях включены по умолчанию");
         Check(!draft.IsDirty && draft.TryClose(() => throw new Exception("не должен спрашивать"), () => false), "без изменений без вопроса");
-        draft.Draft.WindowTransparency = 20;
+        draft.Draft.WindowTransparency = 55;
+        draft.Draft.ShortMenuNames = true;
         draft.Draft.Language = "en";
         draft.Draft.Accent = null;
-        Check(draft.IsDirty && live is { Language: "pl", WindowTransparency: 30, Accent: "#112233" } && Settings.Load().Language == "pl", "до применения ничего не меняется");
+        Check(draft.IsDirty && live is { Language: "pl", WindowTransparency: 2, Accent: "#112233" } && Settings.Load().Language == "pl", "до применения ничего не меняется");
         Check(!draft.TryClose(() => CloseAnswer.Cancel, () => throw new Exception()) && draft.IsDirty, "Отмена: окно открыто");
         Check(draft.TryClose(() => CloseAnswer.No, () => throw new Exception()) && live.Language == "pl", "Нет: изменения отброшены");
         Check(!draft.TryClose(() => CloseAnswer.Yes, () => false), "Да с ошибкой: окно открыто");
         live.FfmpegDirectory = "изменено в другом окне";
         Check(draft.TryClose(() => CloseAnswer.Yes, () => { draft.Apply(); return true; }), "Да: применено и закрыто");
-        Check(!draft.IsDirty && live is { Language: "en", WindowTransparency: 20, Accent: null, FfmpegDirectory: "изменено в другом окне" }, "перенесены только изменения");
-        Check(Settings.Load() is { Language: "en", WindowTransparency: 20 }, "настройки сохраняются между запусками");
+        Check(!draft.IsDirty && live is { Language: "en", WindowTransparency: 55, ShortMenuNames: true, Accent: null, FfmpegDirectory: "изменено в другом окне" }, "перенесены только изменения");
+        Check(Settings.Load() is { Language: "en", WindowTransparency: 55, ShortMenuNames: true }, "настройки сохраняются между запусками");
         var keep = Settings.Folder;
         var blocked = Path.Combine(work, "это-файл");
         File.WriteAllText(blocked, "x");
@@ -749,8 +916,31 @@ try
         try { draft.Apply(); Check(false, "ошибка записи"); }
         catch (IOException) { Check(draft.IsDirty && draft.Draft.Language == "ru" && live.Language == "en", "при ошибке изменения не потеряны"); }
         Settings.Folder = keep;
-        File.WriteAllText(Path.Combine(keep, "settings.json"), """{"WindowTransparency":99}""");
-        Check(Settings.Load().WindowTransparency == Settings.MaximumTransparency, "прозрачность ограничена");
+        File.WriteAllText(Path.Combine(keep, "settings.json"), """{"WindowTransparency":999,"ConfirmDataLoss":false}""");
+        Check(Settings.Load() is { WindowTransparency: 100, ConfirmDataLoss: false }, "прозрачность ограничена, настройка предупреждений читается");
+        foreach (var old in new[] { """{"BackgroundTransparency":20,"Mica":false}""", """{"BackgroundTransparency":10,"Mica":true,"Revision":2}""" })
+        {
+            File.WriteAllText(Path.Combine(keep, "settings.json"), old);
+            Check(Settings.Load() is { WindowTransparency: 2, TransparencyEnabled: true }, "новое значение по умолчанию после прошлой сборки: " + old);
+        }
+        new Settings { TransparencyEnabled = false, WindowTransparency = 10 }.Save();
+        Check(Settings.Load() is { WindowTransparency: 10, TransparencyEnabled: false, EffectiveTransparency: 0 }, "выключенная прозрачность сохраняет положение ползунка");
+        var storm = new ErrorStorm();
+        var stormStart = new DateTime(2027, 1, 1);
+        var seen = Enumerable.Range(0, ErrorStorm.Limit).Select(i => storm.Register(stormStart.AddMilliseconds(i), "a")).ToList();
+        Check(seen.Count(r => r.Log) == ErrorStorm.Logged && !seen[^2].Storm && seen[^1].Storm, "лавина ошибок интерфейса");
+        var rare = new ErrorStorm();
+        Check(Enumerable.Range(0, 30).All(i => !rare.Register(stormStart.AddSeconds(i), "a").Storm)
+            && !rare.Register(stormStart.AddSeconds(31), "b").Storm, "редкие ошибки не закрывают программу");
+        // Пересчёт прежней шкалы: 30% (по умолчанию) — новое значение по умолчанию, остальное выглядит так же.
+        foreach (var (old, now) in new[] { (0, 0), (6, 20), (15, 50), (30, 2), (45, 100), (100, 100) })
+        {
+            File.WriteAllText(Path.Combine(keep, "settings.json"), $$"""{"WindowTransparency":{{old}}}""");
+            var moved = Settings.Load();
+            Check(moved.WindowTransparency == now && moved.PreviousTransparency is null, $"прозрачность {old} → {moved.WindowTransparency}");
+            moved.Save();
+            Check(Settings.Load().WindowTransparency == now, "пересчёт выполняется один раз: " + old);
+        }
         File.WriteAllText(Path.Combine(keep, "settings.json"), "мусор");
         Check(Settings.Load().Language == "auto" && File.Exists(Path.Combine(keep, "settings.json.bak")), "повреждённые настройки сохранены в .bak");
     }

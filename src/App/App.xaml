@@ -1,6 +1,85 @@
 <Application x:Class="FFmpegConverter.App.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:sys="clr-namespace:System;assembly=System.Runtime"
              ShutdownMode="OnLastWindowClose"
              ThemeMode="System">
+    <Application.Resources>
+        <sys:Double x:Key="BackgroundOpacity">1</sys:Double>
+        <sys:Double x:Key="HintOpacity">0.72</sys:Double>
+
+        <Style x:Key="CaptionIcon" TargetType="Path">
+            <Setter Property="Width" Value="10"/>
+            <Setter Property="Height" Value="10"/>
+            <Setter Property="Stroke" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+            <Setter Property="StrokeThickness" Value="1"/>
+        </Style>
+
+        <Style x:Key="CaptionButton" TargetType="Button">
+            <Setter Property="Width" Value="46"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <!-- Почти прозрачный фон нужен, чтобы кнопка ловила щелчки при любой прозрачности. -->
+                        <Border x:Name="Back" Background="#01808080">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Back" Property="Background" Value="#55808080"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Back" Property="Background" Value="#80808080"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Рамка всех окон программы: прозрачный слой фона отдельно, содержимое поверх него. -->
+        <ControlTemplate x:Key="GlassWindow" TargetType="Window">
+            <Grid>
+                <Border Background="{TemplateBinding Background}" Opacity="{DynamicResource BackgroundOpacity}"/>
+                <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Height="32">
+                        <Button x:Name="CloseButton" DockPanel.Dock="Right" Style="{StaticResource CaptionButton}"
+                                Command="{x:Static SystemCommands.CloseWindowCommand}">
+                            <Path Style="{StaticResource CaptionIcon}" Data="M0,0 L10,10 M10,0 L0,10"/>
+                        </Button>
+                        <Button x:Name="MaximizeButton" DockPanel.Dock="Right" Style="{StaticResource CaptionButton}"
+                                Command="{x:Static SystemCommands.MaximizeWindowCommand}">
+                            <Path x:Name="MaximizeIcon" Style="{StaticResource CaptionIcon}" Data="M0.5,0.5 H9.5 V9.5 H0.5 Z"/>
+                        </Button>
+                        <Button x:Name="MinimizeButton" DockPanel.Dock="Right" Style="{StaticResource CaptionButton}"
+                                Command="{x:Static SystemCommands.MinimizeWindowCommand}">
+                            <Path Style="{StaticResource CaptionIcon}" Data="M0,5 H10"/>
+                        </Button>
+                        <TextBlock Text="{TemplateBinding Title}" Margin="12,0,0,0" FontSize="12" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+                    </DockPanel>
+                    <AdornerDecorator>
+                        <ContentPresenter/>
+                    </AdornerDecorator>
+                </DockPanel>
+                <Border BorderBrush="#80808080" BorderThickness="1" IsHitTestVisible="False"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+                <Trigger Property="ResizeMode" Value="NoResize">
+                    <Setter TargetName="MaximizeButton" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="MinimizeButton" Property="Visibility" Value="Collapsed"/>
+                </Trigger>
+                <Trigger Property="ResizeMode" Value="CanMinimize">
+                    <Setter TargetName="MaximizeButton" Property="Visibility" Value="Collapsed"/>
+                </Trigger>
+                <Trigger Property="WindowState" Value="Maximized">
+                    <Setter TargetName="MaximizeIcon" Property="Data" Value="M0.5,2.5 H7.5 V9.5 H0.5 Z M2.5,2.5 V0.5 H9.5 V7.5 H7.5"/>
+                </Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate>
+    </Application.Resources>
 </Application>

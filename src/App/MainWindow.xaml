@@ -19,7 +19,7 @@
         </Style>
         <Style TargetType="TextBlock" x:Key="Label">
             <Setter Property="Margin" Value="0,8,0,3"/>
-            <Setter Property="Opacity" Value="0.75"/>
+            <Setter Property="Opacity" Value="{DynamicResource HintOpacity}"/>
         </Style>
     </Window.Resources>
     <DockPanel Margin="14">
@@ -37,7 +37,7 @@
             </StackPanel>
             <StackPanel>
                 <TextBlock Text="FFmpeg Converter" FontSize="20" FontWeight="SemiBold"/>
-                <TextBlock x:Name="FfmpegText" Opacity="0.65" FontSize="12" TextTrimming="CharacterEllipsis" Margin="0,0,10,0"/>
+                <TextBlock x:Name="FfmpegText" Opacity="{DynamicResource HintOpacity}" FontSize="12" TextTrimming="CharacterEllipsis" Margin="0,0,10,0"/>
             </StackPanel>
         </DockPanel>
 
@@ -55,7 +55,7 @@
                 </StackPanel>
                 <CheckBox x:Name="SkipConfirm" Content="{l:T 'Не спрашивать о перекодировании'}" Click="SkipConfirm_Click"
                           VerticalAlignment="Center"
-                          ToolTip="{l:T 'Пункты меню будут сразу перекодировать. О потере данных программа спросит всё равно.'}"/>
+                          ToolTip="{l:T 'Пункты меню будут сразу перекодировать. О потере данных программа спрашивает, пока это не отключено в настройках.'}"/>
             </DockPanel>
         </StackPanel>
 
@@ -68,7 +68,7 @@
                 <Border Style="{StaticResource Card}">
                     <StackPanel>
                         <TextBlock Text="{l:T 'Файл'}" Style="{StaticResource Header}"/>
-                        <TextBlock x:Name="ToolInfoText" TextWrapping="Wrap" Margin="0,6,0,0" Opacity="0.85"/>
+                        <TextBlock x:Name="ToolInfoText" TextWrapping="Wrap" Margin="0,6,0,0" Opacity="{DynamicResource HintOpacity}"/>
                         <TextBlock Text="{l:T 'Действие'}" Style="{StaticResource Label}"/>
                         <ComboBox x:Name="OperationBox" SelectionChanged="Tool_Changed"/>
                         <StackPanel x:Name="ArchiveOptions">
@@ -76,15 +76,15 @@
                             <ComboBox x:Name="LevelBox" SelectionChanged="Tool_Changed"/>
                             <TextBlock Text="{l:T 'Пароль исходного архива (если есть)'}" Style="{StaticResource Label}"/>
                             <PasswordBox x:Name="ArchivePassword" PasswordChanged="Tool_Changed"/>
-                            <TextBlock Text="{l:T 'Новый архив будет защищён тем же паролем.'}" TextWrapping="Wrap" FontSize="12" Opacity="0.7"/>
+                            <TextBlock Text="{l:T 'Новый архив будет защищён тем же паролем.'}" TextWrapping="Wrap" FontSize="12" Opacity="{DynamicResource HintOpacity}"/>
                         </StackPanel>
                         <StackPanel x:Name="WidthRow">
-                            <TextBlock Text="{l:T 'Ширина PNG'}" Style="{StaticResource Label}"/>
+                            <TextBlock Text="{l:T 'Ширина картинки'}" Style="{StaticResource Label}"/>
                             <ComboBox x:Name="PngWidthBox" SelectionChanged="Tool_Changed"/>
                         </StackPanel>
                         <StackPanel x:Name="TraceOptions">
                             <TextBlock Text="{l:T 'Трассировка строит контуры по картинке. Это не точная копия: фотографии упрощаются, а лучше всего подходят логотипы и рисунки.'}"
-                                       TextWrapping="Wrap" FontSize="12" Opacity="0.7" Margin="0,8,0,0"/>
+                                       TextWrapping="Wrap" FontSize="12" Opacity="{DynamicResource HintOpacity}" Margin="0,8,0,0"/>
                             <TextBlock Text="{l:T 'Количество цветов'}" Style="{StaticResource Label}"/>
                             <ComboBox x:Name="ColorsBox" SelectionChanged="Tool_Changed"/>
                             <TextBlock Text="{l:T 'Мелкие пятна'}" Style="{StaticResource Label}"/>
@@ -99,7 +99,7 @@
                             <Button DockPanel.Dock="Right" Content="{l:T 'Обзор…'}" Click="ChooseToolFolder_Click" Margin="6,0,0,0"/>
                             <TextBox x:Name="ToolFolderBox" LostFocus="Tool_Changed"/>
                         </DockPanel>
-                        <TextBlock Text="{l:T 'Существующие файлы не перезаписываются.'}" TextWrapping="Wrap" FontSize="12" Opacity="0.7" Margin="0,8,0,0"/>
+                        <TextBlock Text="{l:T 'Существующие файлы не перезаписываются.'}" TextWrapping="Wrap" FontSize="12" Opacity="{DynamicResource HintOpacity}" Margin="0,8,0,0"/>
                     </StackPanel>
                 </Border>
             </StackPanel>
@@ -107,7 +107,7 @@
                 <Border Style="{StaticResource Card}">
                     <StackPanel>
                         <TextBlock Text="{l:T 'Файл'}" Style="{StaticResource Header}"/>
-                        <TextBlock x:Name="InfoText" TextWrapping="Wrap" Margin="0,6,0,0" Opacity="0.85"/>
+                        <TextBlock x:Name="InfoText" TextWrapping="Wrap" Margin="0,6,0,0" Opacity="{DynamicResource HintOpacity}"/>
                         <Button x:Name="TraceButton" Content="{l:T 'Векторизовать в SVG (трассировка)'}" Click="Trace_Click"
                                 Margin="0,8,0,0" Visibility="Collapsed"/>
                     </StackPanel>
@@ -118,7 +118,7 @@
                         <StackPanel x:Name="ProfileRow" ToolTip="{l:T 'Готовые настройки под устройство. Совместимость с конкретной моделью проверьте по её инструкции.'}">
                             <TextBlock Text="{l:T 'Профиль совместимости'}" Style="{StaticResource Label}"/>
                             <ComboBox x:Name="ProfileBox" SelectionChanged="Profile_Changed"/>
-                            <TextBlock x:Name="ProfileText" TextWrapping="Wrap" FontSize="12" Opacity="0.7" Margin="0,4,0,0"/>
+                            <TextBlock x:Name="ProfileText" TextWrapping="Wrap" FontSize="12" Opacity="{DynamicResource HintOpacity}" Margin="0,4,0,0"/>
                         </StackPanel>
                         <TextBlock Text="{l:T 'Выходной формат (контейнер)'}" Style="{StaticResource Label}"/>
                         <ComboBox x:Name="FormatBox" SelectionChanged="Option_Changed"
@@ -223,7 +223,7 @@
                         <DataTemplate>
                             <StackPanel Margin="4,6" ToolTip="{Binding Media.Path, Mode=OneWay}">
                                 <TextBlock Text="{Binding Name, Mode=OneWay}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                <TextBlock Text="{Binding Target, Mode=OneWay}" Opacity="0.7" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding Target, Mode=OneWay}" Opacity="{DynamicResource HintOpacity}" TextTrimming="CharacterEllipsis"/>
                                 <TextBlock Text="{Binding Status, Mode=OneWay}" TextWrapping="Wrap"/>
                                 <ProgressBar Value="{Binding Percent, Mode=OneWay}" Height="3" Maximum="100" Margin="0,4,0,0"/>
                             </StackPanel>
@@ -231,7 +231,7 @@
                     </ListBox.ItemTemplate>
                 </ListBox>
                 <TextBlock x:Name="EmptyText" Text="{l:T 'Перетащите файлы сюда&#10;или нажмите «Добавить файлы»'}" TextAlignment="Center"
-                           HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0.6" FontSize="15" IsHitTestVisible="False"/>
+                           HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="{DynamicResource HintOpacity}" FontSize="15" IsHitTestVisible="False"/>
             </Grid>
         </Border>
     </DockPanel>

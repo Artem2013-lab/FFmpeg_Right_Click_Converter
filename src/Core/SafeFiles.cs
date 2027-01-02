@@ -90,14 +90,14 @@ public static class SafeFiles
         process.StandardInput.Close();
         var error = process.StandardError.ReadToEndAsync(CancellationToken.None);
         var output = new System.Text.StringBuilder();
-        try
+        async Task ReadOutput()
         {
             var buffer = new char[1024];
             var number = 0;
             int count;
-            while ((count = await process.StandardOutput.ReadAsync(buffer.AsMemory(), limit.Token)) > 0)
+            while ((count = await process.StandardOutput.ReadAsync(buffer.AsMemory(), CancellationToken.None)) > 0)
             {
-                output.Append(buffer, 0, count);
+                lock (output) output.Append(buffer, 0, count);
                 if (percent is null) continue;
                 // 7-Zip обновляет проценты без перевода строки.
                 foreach (var c in buffer.AsSpan(0, count))
@@ -110,15 +110,34 @@ public static class SafeFiles
                     }
                 }
             }
+        }
+        try
+        {
+            // В Windows начатое чтение канала не отменяется: ждать надо так, чтобы отмена и
+            // ограничение времени срабатывали, даже пока чтение заблокировано.
+            var reading = Task.Run(ReadOutput, CancellationToken.None);
             await process.WaitForExitAsync(limit.Token);
-            var errors = await error;
+            var errors = "";
+            try
+            {
+                // Дочерний процесс инструмента может держать канал открытым после его завершения.
+                await Task.WhenAll(reading, error).WaitAsync(TimeSpan.FromSeconds(10), limit.Token);
+                errors = await error;
+            }
+            catch (TimeoutException)
+            {
+                Log.Error($"{Path.GetFileName(file)}: программа завершилась, но не закрыла вывод");
+                if (error.IsCompletedSuccessfully) errors = error.Result;
+            }
             if (process.ExitCode != 0) Log.Error($"{Path.GetFileName(file)}: код {process.ExitCode}. {errors.Trim()}");
-            return (process.ExitCode, output.ToString(), errors);
+            lock (output) return (process.ExitCode, output.ToString(), errors);
         }
         catch (OperationCanceledException)
         {
             process.Kill(entireProcessTree: true);
-            await process.WaitForExitAsync(CancellationToken.None);
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try { await process.WaitForExitAsync(stop.Token); }
+            catch (OperationCanceledException) { Log.Error(Path.GetFileName(file) + ": процесс не остановился"); }
             if (!token.IsCancellationRequested)
                 throw new ConversionException(Loc.T("Инструмент не ответил вовремя и был остановлен."));
             throw;

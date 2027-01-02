@@ -14,7 +14,7 @@
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <Button x:Name="ApplyButton" Content="{l:T 'Применить настройки'}" Click="Apply_Click" IsEnabled="False"
                         Style="{DynamicResource AccentButtonStyle}"/>
-                <Button Content="{l:T 'Закрыть'}" Click="Close_Click" Margin="8,0,0,0" IsCancel="True"/>
+                <Button Content="{l:T 'Закрыть'}" Margin="8,0,0,0" IsCancel="True"/>
             </StackPanel>
             <TextBlock x:Name="StatusText" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,10,0"/>
         </DockPanel>
@@ -27,7 +27,11 @@
                         <TextBlock Text="{l:T 'Звуки'}" FontWeight="SemiBold"/>
                         <CheckBox x:Name="NotificationBox" Content="{l:T 'Звук по окончании конвертации и при ошибке'}" Click="Changed"/>
                         <CheckBox x:Name="ClickBox" Content="{l:T 'Звук при нажатии кнопок'}" Click="Changed" Margin="0,0,0,16"/>
-                        <CheckBox x:Name="SkipBox" Content="{l:T 'Не спрашивать о перекодировании'}" Click="Changed" Margin="0,0,0,16"/>
+                        <CheckBox x:Name="SkipBox" Content="{l:T 'Не спрашивать о перекодировании'}" Click="Changed"/>
+                        <CheckBox x:Name="LossBox" Content="{l:T 'Спрашивать перед действиями с потерей данных'}" Click="Changed"
+                                  ToolTip="{l:T 'Потеря метаданных, прозрачности, качества или оформления. Перезапись файлов запрещена всегда.'}"/>
+                        <TextBlock Text="{l:T 'Если выключить, такие действия выполняются сразу. Защита от перезаписи и проверки архивов не отключаются.'}"
+                                   TextWrapping="Wrap" FontSize="12" Opacity="{DynamicResource HintOpacity}" Margin="0,0,0,16"/>
                         <TextBlock Text="{l:T 'Программа'}" FontWeight="SemiBold"/>
                         <WrapPanel Margin="0,6,0,0">
                             <Button Content="{l:T 'Папка FFmpeg…'}" Click="ChooseFfmpeg_Click" Margin="0,0,8,8"
@@ -37,7 +41,11 @@
                             <Button x:Name="UninstallButton" Content="{l:T 'Удалить программу…'}" Click="Uninstall_Click" Margin="0,0,8,8"
                                     ToolTip="{l:T 'Ваши файлы и результаты не удаляются'}"/>
                         </WrapPanel>
-                        <TextBlock x:Name="FfmpegText" TextWrapping="Wrap" FontSize="12" Opacity="0.7"/>
+                        <StackPanel x:Name="SetupPanel" Visibility="Collapsed" Margin="0,0,0,8">
+                            <ProgressBar x:Name="SetupProgress" Height="6" Maximum="100"/>
+                            <TextBlock x:Name="SetupText" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <TextBlock x:Name="FfmpegText" TextWrapping="Wrap" FontSize="12" Opacity="{DynamicResource HintOpacity}"/>
                         <TextBlock Text="{l:T 'Временные файлы'}" FontWeight="SemiBold" Margin="0,12,0,0"/>
                         <TextBlock x:Name="TempText" TextWrapping="Wrap" Margin="0,4,0,0"/>
                         <WrapPanel Margin="0,6,0,0">
@@ -60,19 +68,18 @@
                             <Button DockPanel.Dock="Right" Content="{l:T 'Применить'}" Click="CustomAccent_Click" Margin="6,0,0,0"/>
                             <TextBox x:Name="AccentText" MaxLength="7" ToolTip="{l:T 'Свой цвет в виде #RRGGBB'}"/>
                         </DockPanel>
-                        <TextBlock Text="{l:T 'Прозрачность окон (0% — непрозрачные)'}" Style="{StaticResource Label}"/>
-                        <DockPanel>
+                        <CheckBox x:Name="TransparencyBox" Content="{l:T 'Прозрачность фона окон (0% — непрозрачный)'}" Click="Changed" Margin="0,12,0,4"/>
+                        <DockPanel x:Name="TransparencyRow">
                             <Button DockPanel.Dock="Right" Content="{l:T 'Сбросить'}" Click="ResetTransparency_Click" Margin="8,0,0,0"/>
                             <TextBlock x:Name="TransparencyText" DockPanel.Dock="Right" Width="44" TextAlignment="Right" VerticalAlignment="Center"/>
                             <Slider x:Name="TransparencySlider" Minimum="0" TickFrequency="1" IsSnapToTickEnabled="True"
                                     ValueChanged="Changed" VerticalAlignment="Center"/>
                         </DockPanel>
-                        <CheckBox x:Name="MicaBox" Content="{l:T 'Прозрачный фон окон (Mica)'}" Click="Changed" Margin="0,10,0,0"/>
-                        <TextBlock Text="{l:T 'Изменение прозрачности вступит в силу после перезапуска.'}" FontSize="12" Opacity="0.7" TextWrapping="Wrap"/>
-                        <TextBlock Text="{l:T 'Пока прозрачность окон больше 0%, эффект Mica не используется.'}" FontSize="12" Opacity="0.7" TextWrapping="Wrap"/>
-                        <TextBlock Text="{l:T 'Окно настроек и диалоги прозрачнее 50% не становятся, чтобы их можно было прочитать.'}" FontSize="12" Opacity="0.7" TextWrapping="Wrap"/>
+                        <TextBlock Text="{l:T 'Прозрачным становится только фон: текст, значки и кнопки остаются чёткими. Изменение видно сразу, а сохраняется по кнопке «Применить настройки».'}"
+                                   FontSize="12" Opacity="{DynamicResource HintOpacity}" TextWrapping="Wrap"/>
+                        <CheckBox x:Name="TabOutlineBox" Content="{l:T 'Обводка вкладок настроек'}" Click="Changed" Margin="0,12,0,0"/>
                         <TextBlock Text="{l:T 'Свои пресеты'}" Style="{StaticResource Label}" FontWeight="SemiBold"/>
-                        <TextBlock Text="{l:T 'Сохраняет текущие основу, акцент и фон под своим именем.'}" TextWrapping="Wrap" FontSize="12" Opacity="0.7"/>
+                        <TextBlock Text="{l:T 'Сохраняет текущие основу, акцент и фон под своим именем.'}" TextWrapping="Wrap" FontSize="12" Opacity="{DynamicResource HintOpacity}"/>
                         <DockPanel Margin="0,6,0,0">
                             <Button DockPanel.Dock="Right" Content="{l:T 'Сохранить'}" Click="SavePreset_Click" Margin="8,0,0,0"/>
                             <TextBox x:Name="PresetName" MaxLength="40" ToolTip="{l:T 'Название пресета'}"/>
@@ -90,6 +97,7 @@
             <TabItem Header="{l:T 'Контекстное меню'}">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="12">
+                        <CheckBox x:Name="ShortNamesBox" Content="{l:T 'Короткие названия форматов (.md → .html)'}" Click="Changed" Margin="0,0,0,8"/>
                         <TextBlock Text="{l:T 'Отмеченные действия показываются в Проводнике. Все функции остаются доступны в самой программе.'}" TextWrapping="Wrap"/>
                         <StackPanel x:Name="ActionsPanel"/>
                     </StackPanel>

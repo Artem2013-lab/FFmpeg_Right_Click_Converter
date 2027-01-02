@@ -12,10 +12,12 @@ optionally, Inkscape.
 - Context menu entries for video, audio, image, document and archive files, in the language
   chosen in Settings.
 - **Documents** (LibreOffice): to PDF, between Office and OpenDocument formats, and from PDF
-  to DOCX or plain text.
-- **Archives** (7-Zip): repack ZIP, 7Z, RAR, TAR, GZ, BZ2, XZ, WIM or ISO into 7Z, ZIP or TAR.
-  The original archive stays; there is no separate extract or compress action.
-- **SVG and tracing** (Inkscape): SVG to PNG; PNG/JPG to SVG by bitmap tracing (Inkscape 1.4+).
+  to DOCX, plain text or Markdown.
+- **Markdown**: to HTML, TXT, PDF, DOCX, ODT and back from HTML, TXT, documents and PDF;
+  HTML → PDF, DOCX, ODT and TXT → HTML.
+- **Archives** (7-Zip): repack into 7Z, ZIP, TAR, TAR.GZ or WIM. The originals stay.
+- **SVG** (Inkscape, or FFmpeg with librsvg): to PNG, JPG, WEBP, BMP, ICO, TIFF; to PDF and EPS
+  (Inkscape). PNG/JPG to SVG by bitmap tracing (Inkscape 1.4+).
 - **File information**: container, codecs, resolution, bitrates and tracks of a file, from the
   context menu.
 
@@ -42,8 +44,8 @@ optionally, Inkscape.
   about long or large results, estimates the size and shows a preview. There is no fixed
   length limit.
 - **Settings** (gear button): language, light/dark theme, two extra themes, accent colour,
-  your own appearance presets (import/export as local files), window transparency, Mica
-  background, notification and click sounds, context menu actions and external tools.
+  your own appearance presets (import/export as local files), background transparency
+  (text and buttons stay opaque), short menu names (`.md → .html`), confirmation of data-losing actions, notification and click sounds, context menu actions and external tools.
   Nothing changes until you press **Apply settings**.
 - A Start menu shortcut, so the program can be found with Windows search.
 - Compatibility profiles: TVs and set-top boxes (H.264 1080p), older devices (H.264
@@ -62,10 +64,11 @@ optionally, Inkscape.
 | Video | MP4, MKV, MOV, AVI, WebM and other common containers | MP4, MKV, MOV, AVI, WebM, GIF, audio only |
 | Audio | MP3, WAV, FLAC, AAC, M4A, OGG, Opus and others | MP3, WAV, FLAC, AAC (.m4a), Opus, OGG |
 | Images | PNG, JPG, WebP, BMP, TIFF, GIF | JPG, PNG, WebP, BMP, GIF |
-| SVG | SVG (Inkscape, or FFmpeg with librsvg) | PNG |
+| SVG | SVG (Inkscape, or FFmpeg with librsvg) | PNG, JPG, WEBP, BMP, ICO, TIFF; PDF, EPS with Inkscape |
 | Tracing | PNG, JPG (Inkscape 1.4+) | SVG (an approximation, not an exact copy) |
 | Documents | DOCX, DOC, ODT, RTF, TXT, XLSX, XLS, ODS, PPTX, PPT, ODP, PDF | see FORMATS.md |
-| Archives | ZIP, 7Z, RAR, TAR, GZ, BZ2, XZ, WIM, ISO | new 7Z, ZIP or TAR |
+| Markdown | MD, HTML, TXT, DOCX, DOC, ODT, RTF, PDF | MD, HTML, TXT, PDF, DOCX, ODT (see FORMATS.md) |
+| Archives | ZIP, 7Z, RAR, TAR, GZ, BZ2, XZ, WIM, ISO | new 7Z, ZIP, TAR, TAR.GZ or WIM |
 
 The full matrix and its limits are in [FORMATS.md](FORMATS.md).
 
@@ -114,7 +117,7 @@ publisher, and Smart App Control may block the file entirely. See [SIGNING.md](S
 ## Usage
 
 - **From Explorer:** pick an action. You are asked before a lossy re-encode (can be
-  turned off) and always before data would be lost (subtitles, transparency and so on).
+  turned off) and, unless you turn that off in Settings, before data would be lost (subtitles, transparency and so on).
   Menu items that need settings open the full window.
 - **Directly:** start the program, drop files in, adjust settings, press **Convert**.
 - **GIF:** use **Create GIF** for the whole video, or **GIF: choose fragment** for a window
@@ -153,7 +156,7 @@ standard .NET behaviour.
 ## Verifying a download
 
 ```powershell
-Get-FileHash .\FFmpegConverter-2.0.0-win-x64.zip -Algorithm SHA256
+Get-FileHash .\FFmpegConverter-2.1.0-win-x64.zip -Algorithm SHA256
 ```
 
 Compare with `SHA256SUMS.txt` from the same release. This detects a damaged or swapped
@@ -161,7 +164,7 @@ file, but not a compromised repository. For public repositories the release work
 records a GitHub build provenance attestation:
 
 ```
-gh attestation verify FFmpegConverter-2.0.0-win-x64.zip --repo Artem2013-lab/FFmpeg_Right_Click_Converter
+gh attestation verify FFmpegConverter-2.1.0-win-x64.zip --repo Artem2013-lab/FFmpeg_Right_Click_Converter
 ```
 
 Neither is a code signature or an independent security audit.
@@ -188,7 +191,7 @@ The first build downloads Microsoft's runtime packs from nuget.org.
 - If the program is force-closed during a conversion, FFmpeg is stopped, but a
   `~ffc-….partial.*` file can remain in the output folder. It is safe to delete.
 - Hardware encoders are offered only if a short test succeeds.
-- A change of the Mica background takes effect after restarting the program.
+- Windows draw their own title bar so that the background can be transparent.
 - The GIF size estimate is extrapolated from a short sample and can differ noticeably
   from the real size.
 

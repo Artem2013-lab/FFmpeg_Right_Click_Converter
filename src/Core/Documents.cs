@@ -40,6 +40,11 @@ public sealed class LibreOfficeHandler : IFileHandler
         Make("pdf-docx", "Конвертировать в DOCX (вёрстка может измениться)", DocumentFamily.Pdf, "docx", "docx:MS Word 2007 XML"),
         // Прямой экспорт PDF → TXT в LibreOffice даёт пустой файл: PDF открывается в Draw, а текст читается из ODG.
         Make("pdf-txt", "Извлечь текст в TXT", DocumentFamily.Pdf, "txt", "odg:draw8"),
+        // Markdown получается из HTML (документы), из ODG (PDF) или прямо из текста.
+        Make("doc-md", "Конвертировать в Markdown", DocumentFamily.Text, "md", "html:HTML (StarWriter)"),
+        Make("txt-md", "Конвертировать в Markdown", DocumentFamily.Text, "md", ""),
+        Make("txt-html", "Конвертировать в HTML", DocumentFamily.Text, "html", ""),
+        Make("pdf-md", "Извлечь текст в Markdown", DocumentFamily.Pdf, "md", "odg:draw8"),
     ];
 
     public static IEnumerable<FileOperation> AllOperations => Targets.Select(t => t.Operation);
@@ -51,8 +56,22 @@ public sealed class LibreOfficeHandler : IFileHandler
     {
         var extension = FileHandlers.Extension(path);
         if (!Inputs.TryGetValue(extension, out var family)) return [];
-        return Targets.Where(t => t.Family == family && t.Extension != extension).Select(t => t.Operation).ToList();
+        return Targets.Where(t => t.Family == family && t.Extension != extension
+            && (t.Operation.Id is not ("txt-md" or "txt-html") || extension == "txt") && (t.Operation.Id != "doc-md" || extension != "txt"))
+            .Select(t => t.Operation).ToList();
     }
+
+    public bool NeedsTool(string operationId) => operationId is not ("txt-md" or "txt-html");
+
+    public IReadOnlyList<string> WarningsFor(ToolTask task) => task.Operation switch
+    {
+        "doc-md" => [Loc.T("Markdown не хранит шрифты, цвета и разметку страницы; картинки будут пропущены.")],
+        "pdf-md" => [Loc.T("В PDF нет разметки: заголовки, списки и абзацы восстанавливаются приблизительно, таблицы и картинки не сохраняются.")],
+        "doc-txt" when FileHandlers.Extension(task.Inputs[0]) != "txt" => [Loc.T("В обычном тексте не сохраняется оформление и картинки.")],
+        "pdf-txt" => [Loc.T("В обычном тексте не сохраняется оформление и картинки.")],
+        "pdf-docx" => [Loc.T("PDF не хранит структуру документа: вёрстка может измениться.")],
+        _ => [],
+    };
 
     /// <summary>Отдельный профиль на каждый запуск: макросы и обновление внешних ссылок отключены.</summary>
     public static string ProfileSettings()
@@ -89,13 +108,41 @@ public sealed class LibreOfficeHandler : IFileHandler
         var infilter = operationId switch
         {
             "pdf-docx" => "writer_pdf_import",
-            "pdf-txt" => "draw_pdf_import",
+            "pdf-txt" or "pdf-md" => "draw_pdf_import",
             _ => FileHandlers.Extension(input) == "txt" ? "Text (encoded):UTF8" : null,
         };
         if (infilter is not null) arguments.Add("--infilter=" + infilter);
         arguments.AddRange(["--convert-to", target.Filter, "--outdir", outputFolder, input]);
         return arguments;
     }
+
+    /// <summary>
+    /// Один запуск LibreOffice с новым защищённым профилем внутри рабочей папки.
+    /// </summary>
+    /// <returns>Созданный файл; при неудаче — исключение.</returns>
+    public static async Task<string> ConvertAsync(ToolStatus tool, string work, string input, string filter,
+        string? infilter, string extension, CancellationToken token)
+    {
+        var profile = Path.Combine(work, "profile");
+        Directory.CreateDirectory(Path.Combine(profile, "user"));
+        File.WriteAllText(Path.Combine(profile, "user", "registrymodifications.xcu"), ProfileSettings());
+        var output = Path.Combine(work, "out");
+        var arguments = new List<string>
+        {
+            "-env:UserInstallation=" + new Uri(profile).AbsoluteUri,
+            "--headless", "--invisible", "--nologo", "--nodefault", "--norestore", "--nolockcheck",
+        };
+        if (infilter is not null) arguments.Add("--infilter=" + infilter);
+        arguments.AddRange(["--convert-to", filter, "--outdir", output, input]);
+        var result = await SafeFiles.RunAsync(tool.Path!, arguments, token, TimeSpan.FromMinutes(5));
+        var made = Path.Combine(output, Path.GetFileNameWithoutExtension(input) + "." + extension);
+        if (result.ExitCode != 0 || !File.Exists(made) || new FileInfo(made).Length == 0) throw Failed(result.Error);
+        return made;
+    }
+
+    private static ConversionException Failed(string error) =>
+        new(Loc.T("LibreOffice не смог преобразовать документ. Он может быть повреждён или защищён паролем.")
+            + (error.Trim() is { Length: > 0 } text ? "\n" + text : ""));
 
     private const long MaximumTextBytes = 20L * 1024 * 1024;
 
@@ -119,19 +166,34 @@ public sealed class LibreOfficeHandler : IFileHandler
         return encoding.GetString(bytes);
     }
 
-    /// <summary>Текст PDF из ODG: блоки упорядочиваются по странице, сверху вниз и слева направо.</summary>
-    public static string DrawingText(string odg)
+    private sealed record DrawingLine(double Y, string Text, double Size);
+
+    /// <summary>Строки PDF из ODG: блоки упорядочиваются по странице, сверху вниз и слева направо.</summary>
+    private static List<List<DrawingLine>> DrawingPages(string odg)
     {
         XNamespace draw = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
         XNamespace svg = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0";
         XNamespace text = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+        XNamespace style = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
+        XNamespace fo = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
 
         using var zip = ZipFile.OpenRead(odg);
         var entry = zip.GetEntry("content.xml");
-        if (entry is null || entry.Length > 200L * 1024 * 1024)
-            throw new ConversionException(Loc.T("LibreOffice не смог преобразовать документ. Он может быть повреждён или защищён паролем."));
+        if (entry is null || entry.Length > 200L * 1024 * 1024) throw Failed("");
         using var stream = entry.Open();
         var document = XDocument.Load(stream); // DTD запрещён по умолчанию
+
+        static double Number(string value)
+        {
+            var number = new string(value.TakeWhile(c => char.IsAsciiDigit(c) || c is '.' or '-').ToArray());
+            return double.TryParse(number, NumberStyles.Float, CultureInfo.InvariantCulture, out var n) ? n : 0;
+        }
+
+        // Кегль по имени стиля: по нему угадываются заголовки.
+        var sizes = document.Descendants(style + "style")
+            .Select(s => (Name: (string?)s.Attribute(style + "name") ?? "",
+                Size: Number((string?)s.Element(style + "text-properties")?.Attribute(fo + "font-size") ?? "")))
+            .Where(s => s.Size > 0).GroupBy(s => s.Name).ToDictionary(g => g.Key, g => g.First().Size);
 
         static void Append(StringBuilder result, XElement element, XNamespace text)
         {
@@ -146,36 +208,75 @@ public sealed class LibreOfficeHandler : IFileHandler
                 }
         }
 
-        double Position(XElement? element, string name)
-        {
-            var value = (string?)element?.Attribute(svg + name) ?? "";
-            var number = new string(value.TakeWhile(c => char.IsAsciiDigit(c) || c is '.' or '-').ToArray());
-            return double.TryParse(number, NumberStyles.Float, CultureInfo.InvariantCulture, out var n) ? n : 0;
-        }
-
-        var pages = new List<string>();
+        var pages = new List<List<DrawingLine>>();
         foreach (var page in document.Descendants(draw + "page"))
         {
-            var blocks = new List<(double Y, double X, string Text)>();
+            var blocks = new List<(double Y, double X, string Text, double Size)>();
             foreach (var paragraphs in page.Descendants(text + "p").GroupBy(p => p.Parent!))
             {
                 var box = paragraphs.Key.AncestorsAndSelf().FirstOrDefault(a => a.Attribute(svg + "y") is not null);
                 var content = new StringBuilder();
+                double size = 0;
                 foreach (var paragraph in paragraphs)
                 {
                     if (content.Length > 0) content.Append('\n');
                     Append(content, paragraph, text);
+                    foreach (var element in paragraph.DescendantsAndSelf())
+                        if ((string?)element.Attribute(text + "style-name") is { } name && sizes.TryGetValue(name, out var found))
+                            size = Math.Max(size, found);
                 }
-                if (content.Length > 0) blocks.Add((Position(box, "y"), Position(box, "x"), content.ToString()));
+                if (content.Length > 0)
+                    blocks.Add((Number((string?)box?.Attribute(svg + "y") ?? ""), Number((string?)box?.Attribute(svg + "x") ?? ""),
+                        content.ToString(), size));
             }
-            var lines = new List<List<(double Y, double X, string Text)>>();
+            var lines = new List<List<(double Y, double X, string Text, double Size)>>();
             foreach (var block in blocks.OrderBy(b => b.Y))
                 // Куски одной строки отличаются по высоте на доли миллиметра.
                 if (lines.Count > 0 && block.Y - lines[^1][0].Y < 0.15) lines[^1].Add(block);
                 else lines.Add([block]);
-            pages.Add(string.Join('\n', lines.Select(l => string.Join(' ', l.OrderBy(b => b.X).Select(b => b.Text)))));
+            pages.Add(lines.Select(l => new DrawingLine(l[0].Y,
+                string.Join(' ', l.OrderBy(b => b.X).Select(b => b.Text)), l.Max(b => b.Size))).ToList());
         }
-        return string.Join("\n\n", pages).Trim();
+        return pages;
+    }
+
+    public static string DrawingText(string odg) =>
+        string.Join("\n\n", DrawingPages(odg).Select(page => string.Join('\n', page.Select(l => l.Text)))).Trim();
+
+    /// <summary>Markdown из PDF: крупные строки — заголовки, маркеры — списки, соседние строки — один абзац.</summary>
+    public static string DrawingMarkdown(string odg)
+    {
+        var pages = DrawingPages(odg);
+        var body = pages.SelectMany(p => p).Where(l => l.Size > 0).GroupBy(l => l.Size)
+            .OrderByDescending(g => g.Sum(l => l.Text.Length)).Select(g => g.Key).FirstOrDefault();
+        var blocks = new List<string>();
+        foreach (var page in pages)
+        {
+            DrawingLine? previous = null;
+            foreach (var line in page)
+            {
+                var content = line.Text.Trim();
+                if (content.Length == 0) continue;
+                var level = body <= 0 || content.Length > 150 ? 0
+                    : line.Size >= body * 1.6 ? 1 : line.Size >= body * 1.3 ? 2 : line.Size >= body * 1.1 ? 3 : 0;
+                var bullet = content[0] is '•' or '●' or '◦' or '▪' or '‣';
+                if (level > 0) blocks.Add(new string('#', level) + " " + Markdown.FromText(content).Trim().TrimStart('#', ' '));
+                else if (bullet) blocks.Add("- " + Markdown.FromText(content[1..].Trim()).Trim());
+                else if (previous is not null && blocks.Count > 0 && blocks[^1][0] != '#'
+                    && Math.Abs(previous.Size - line.Size) < 0.1 && line.Y - previous.Y < Math.Max(line.Size, 8) * 0.0353 * 1.7
+                    && !char.IsDigit(content[0]))
+                    blocks[^1] += " " + Markdown.FromText(content).Trim();
+                else blocks.Add(Markdown.FromText(content).Trim());
+                previous = level == 0 ? line : null;
+            }
+        }
+        var result = new StringBuilder();
+        for (var i = 0; i < blocks.Count; i++)
+        {
+            if (i > 0) result.Append(blocks[i].StartsWith("- ") && blocks[i - 1].StartsWith("- ") ? "\n" : "\n\n");
+            result.Append(blocks[i]);
+        }
+        return result.ToString();
     }
 
     public async Task<string> RunAsync(ToolStatus tool, ToolTask task, IProgress<double>? progress, CancellationToken token)
@@ -189,40 +290,60 @@ public sealed class LibreOfficeHandler : IFileHandler
         var work = Workspace.Create("doc");
         try
         {
-            var profile = Path.Combine(work.FullName, "profile");
-            Directory.CreateDirectory(Path.Combine(profile, "user"));
-            File.WriteAllText(Path.Combine(profile, "user", "registrymodifications.xcu"), ProfileSettings());
             // Копия под нейтральным именем: оригинал не открывается и не блокируется.
             var copy = Path.Combine(work.FullName, "input." + FileHandlers.Extension(input));
+            string? decoded = null;
             if (FileHandlers.Extension(input) == "txt")
             {
                 if (new FileInfo(input).Length > MaximumTextBytes)
                     throw new ConversionException(Loc.T("Текстовый файл слишком большой (больше 20 МБ)."));
-                File.WriteAllText(copy, DecodeText(await File.ReadAllBytesAsync(input, token),
-                    CultureInfo.CurrentCulture.TextInfo.ANSICodePage), new UTF8Encoding(true));
+                decoded = DecodeText(await File.ReadAllBytesAsync(input, token), CultureInfo.CurrentCulture.TextInfo.ANSICodePage);
+                File.WriteAllText(copy, decoded, new UTF8Encoding(true));
             }
             else
             {
                 File.Copy(input, copy);
                 File.SetAttributes(copy, FileAttributes.Normal);
             }
-            var output = Path.Combine(work.FullName, "out");
-            var result = await SafeFiles.RunAsync(tool.Path!, Arguments(profile, task.Operation, output, copy),
-                token, TimeSpan.FromMinutes(5));
-            var made = Path.Combine(output, "input." + (task.Operation == "pdf-txt" ? "odg" : target.Extension));
-            // LibreOffice часто возвращает 0 даже при неудаче: проверяется сам результат.
-            if (result.ExitCode != 0 || !File.Exists(made) || new FileInfo(made).Length == 0)
-                throw new ConversionException(Loc.T("LibreOffice не смог преобразовать документ. Он может быть повреждён или защищён паролем.")
-                    + (result.Error.Trim() is { Length: > 0 } text ? "\n" + text : ""));
-            token.ThrowIfCancellationRequested();
-            if (task.Operation == "pdf-txt")
+            string made;
+            if (task.Operation == "txt-md")
             {
-                var content = DrawingText(made);
-                if (content.Length == 0)
-                    throw new ConversionException(Loc.T("В PDF нет текстового слоя (например, это скан). Распознавание текста не выполняется."));
-                made = Path.Combine(output, "input.txt");
-                File.WriteAllText(made, content + Environment.NewLine, new UTF8Encoding(true));
+                made = Path.Combine(work.FullName, "result.md");
+                File.WriteAllText(made, Markdown.FromText(decoded!), new UTF8Encoding(false));
             }
+            else if (task.Operation == "txt-html")
+            {
+                made = Path.Combine(work.FullName, "result.html");
+                File.WriteAllText(made, Markdown.TextToHtmlDocument(decoded!, Path.GetFileNameWithoutExtension(input)),
+                    new UTF8Encoding(false));
+            }
+            else
+            {
+                var infilter = task.Operation switch
+                {
+                    "pdf-docx" => "writer_pdf_import",
+                    "pdf-txt" or "pdf-md" => "draw_pdf_import",
+                    _ => decoded is not null ? "Text (encoded):UTF8" : null,
+                };
+                var extension = target.Filter[..target.Filter.IndexOf(':')];
+                made = await ConvertAsync(tool, work.FullName, copy, target.Filter, infilter, extension, token);
+                token.ThrowIfCancellationRequested();
+                if (task.Operation is "pdf-txt" or "pdf-md")
+                {
+                    var content = task.Operation == "pdf-txt" ? DrawingText(made) : DrawingMarkdown(made);
+                    if (content.Length == 0)
+                        throw new ConversionException(Loc.T("В PDF нет текстового слоя (например, это скан). Распознавание текста не выполняется."));
+                    made = Path.Combine(work.FullName, "result." + target.Extension);
+                    File.WriteAllText(made, content + Environment.NewLine, new UTF8Encoding(task.Operation == "pdf-txt"));
+                }
+                else if (task.Operation == "doc-md")
+                {
+                    var content = Markdown.FromHtml(await File.ReadAllTextAsync(made, token));
+                    made = Path.Combine(work.FullName, "result.md");
+                    File.WriteAllText(made, content, new UTF8Encoding(false));
+                }
+            }
+            token.ThrowIfCancellationRequested();
             return SafeFiles.Publish(made, folder,
                 task.Name ?? SafeFiles.Stem(Path.GetFileNameWithoutExtension(input), "document"), "." + target.Extension);
         }

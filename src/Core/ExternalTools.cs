@@ -161,7 +161,7 @@ public static partial class ExternalTools
             + (tool.Version < RecommendedLibreOffice ? "\n⚠ " + Loc.T("Версия устарела. Обновите LibreOffice ради исправлений безопасности.") : ""),
         ToolId.SevenZip => tool.Version < SafeSevenZip
             ? Loc.T("Для работы с архивами нужен 7-Zip {0} или новее.", SafeSevenZip)
-            : Loc.T("Перепаковка архивов в 7Z, ZIP и TAR."),
+            : Loc.T("Перепаковка архивов в 7Z, ZIP, TAR и WIM."),
         ToolId.Inkscape => InkscapeHandler.CanTrace(tool)
             ? Loc.T("SVG → PNG и векторизация PNG/JPG в SVG.")
             : Loc.T("SVG → PNG.") + " " + Loc.T("Для векторизации нужен Inkscape {0} или новее.", InkscapeHandler.TraceVersion),

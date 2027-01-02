@@ -16,6 +16,9 @@ public partial class ProgressWindow : Window
     {
         InitializeComponent();
         _queue = queue;
+        // Итоги прошлых запусков не должны попадать в новое окно и мешать ему закрыться.
+        foreach (var old in Jobs.Where(j => j.State is JobState.Done or JobState.Failed or JobState.Cancelled).ToList())
+            old.Quick = false;
         _queue.Changed += Refresh;
         Appearance.Paint(this);
         _closeTimer.Tick += (_, _) => { _closeTimer.Stop(); Close(); };
@@ -54,7 +57,7 @@ public partial class ProgressWindow : Window
         {
             var notes = new List<string>();
             if (waiting.Plan?.Reencodes == true) notes.Add(Loc.T("Файл будет перекодирован с потерями."));
-            notes.AddRange(waiting.Plan?.Warnings ?? []);
+            notes.AddRange(waiting.Warnings);
             if (ConversionQueue.MayLackSpace(waiting, out var space)) notes.Add(space);
             ConfirmText.Text = string.Join("\n", notes);
             SkipBox.Visibility = waiting.Media is not null && waiting.Plan?.Warnings.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -76,7 +79,9 @@ public partial class ProgressWindow : Window
         // GIF из длинного видео удобнее сначала обрезать в основном окне.
         var trim = waiting is { Options.Format: "gif", Media.Kind: MediaKind.Video };
         OpenMainButton.Visibility = trim || finished && failed.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        LogBox.Text = shown?.Log.ToString() ?? "";
+        Details.Visibility = shown is null ? Visibility.Collapsed : Visibility.Visible;
+        LogBox.Text = shown is null ? ""
+            : shown.Log.Length == 0 ? shown.Summary : shown.Summary + Environment.NewLine + Environment.NewLine + shown.Log;
         CancelButton.Content = finished ? Loc.T("Закрыть") : Loc.T("Отмена");
 
         // Само закрывается только после полного успеха (или отмены); ошибка остаётся на экране.
@@ -112,7 +117,10 @@ public partial class ProgressWindow : Window
     private void Cancel_Click(object sender, RoutedEventArgs e)
     {
         if (Jobs.Any(j => j.State is JobState.Running or JobState.Ready or JobState.Waiting) || _queue.PendingQuick > 0)
+        {
+            _queue.CancelPending();
             _queue.CancelWhere(j => j.Quick);
+        }
         else
             Close();
     }

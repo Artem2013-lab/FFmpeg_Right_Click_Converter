@@ -5,11 +5,11 @@
         Title="FFmpeg Converter" Width="460" SizeToContent="Height" ResizeMode="CanMinimize"
         WindowStartupLocation="CenterScreen" UseLayoutRounding="True">
     <StackPanel Margin="18">
-        <TextBlock x:Name="CounterText" Opacity="0.7" FontSize="12"/>
+        <TextBlock x:Name="CounterText" Opacity="{DynamicResource HintOpacity}" FontSize="12"/>
         <TextBlock x:Name="NameText" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,8"/>
         <TextBlock x:Name="StageText" TextWrapping="Wrap"/>
         <ProgressBar x:Name="Progress" Height="6" Maximum="100" Margin="0,8"/>
-        <TextBlock x:Name="TimingText" Opacity="0.7" FontSize="12" TextWrapping="Wrap"/>
+        <TextBlock x:Name="TimingText" Opacity="{DynamicResource HintOpacity}" FontSize="12" TextWrapping="Wrap"/>
 
         <StackPanel x:Name="ConfirmPanel" Visibility="Collapsed" Margin="0,8,0,0">
             <TextBlock x:Name="ConfirmText" TextWrapping="Wrap"/>
@@ -26,7 +26,7 @@
                  VerticalScrollBarVisibility="Auto" Margin="0,8,0,0" ToolTip="{l:T 'Текст ошибки можно выделить и скопировать'}"/>
 
         <Expander x:Name="Details" Header="{l:T 'Техническая информация'}" Margin="0,12,0,0"
-                  ToolTip="{l:T 'Команда FFmpeg и его сообщения'}">
+                  ToolTip="{l:T 'Исходный и целевой формат, затем сообщения программы'}">
             <TextBox x:Name="LogBox" IsReadOnly="True" Height="140" TextWrapping="Wrap" FontFamily="Consolas"
                      FontSize="11" VerticalScrollBarVisibility="Auto"/>
         </Expander>

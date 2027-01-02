@@ -96,10 +96,19 @@ public sealed class FFmpeg
         // По одному: десяток одновременных инициализаций видеокарты может подвесить слабый драйвер.
         foreach (var encoder in hardware)
         {
-            var result = await RunAsync(ffmpeg,
-                ["-hide_banner", "-v", "error", "-f", "lavfi", "-i", "color=size=640x360:rate=25",
-                 "-frames:v", "5", "-pix_fmt", "yuv420p", "-c:v", encoder, "-f", "null", "-"], token);
-            if (result.ExitCode != 0) encoders.Remove(encoder);
+            try
+            {
+                var result = await RunAsync(ffmpeg,
+                    ["-hide_banner", "-v", "error", "-f", "lavfi", "-i", "color=size=640x360:rate=25",
+                     "-frames:v", "5", "-pix_fmt", "yuv420p", "-c:v", encoder, "-f", "null", "-"], token,
+                    TimeSpan.FromSeconds(20));
+                if (result.ExitCode != 0) encoders.Remove(encoder);
+            }
+            catch (ConversionException e)
+            {
+                Log.Error("Кодировщик " + encoder + " не отвечает", e);
+                encoders.Remove(encoder);
+            }
         }
     }
 
@@ -121,7 +130,7 @@ public sealed class FFmpeg
     }
 
     public static async Task<(int ExitCode, string Output, string Error)> RunAsync(
-        string file, IEnumerable<string> arguments, CancellationToken token)
+        string file, IEnumerable<string> arguments, CancellationToken token, TimeSpan? timeout = null)
     {
         using var process = Process.Start(StartInfo(file, arguments))
             ?? throw new ConversionException(Loc.T("Не удалось запустить {0}", file));
@@ -129,12 +138,14 @@ public sealed class FFmpeg
         process.StandardInput.Close();
         // Зависший ffprobe (повреждённый файл, сетевой диск) не должен висеть бесконечно.
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-        limit.CancelAfter(TimeSpan.FromMinutes(5));
+        limit.CancelAfter(timeout ?? TimeSpan.FromMinutes(5));
         var output = process.StandardOutput.ReadToEndAsync(limit.Token);
         var error = process.StandardError.ReadToEndAsync(limit.Token);
         try
         {
             await process.WaitForExitAsync(limit.Token);
+            // Чтение канала в Windows не отменяется токеном, поэтому ожидание ограничено отдельно.
+            await Task.WhenAll(output, error).WaitAsync(limit.Token);
             return (process.ExitCode, await output, await error);
         }
         catch (OperationCanceledException)

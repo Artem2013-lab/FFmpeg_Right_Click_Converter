@@ -26,8 +26,23 @@ public partial class SettingsWindow : Window
         _draft = new SettingsDraft(queue.Settings);
         TransparencySlider.Maximum = Settings.MaximumTransparency;
         Appearance.Paint(this);
+        // Закрытие без «Применить» возвращает прежнюю прозрачность.
+        Closed += (_, _) => Appearance.Preview(_queue.Settings.EffectiveTransparency);
         Show_Draft();
         ShowTools();
+        ShowTabOutline();
+    }
+
+    // Рамка фокуса клавиатуры на вкладках тоже выглядит обводкой.
+    private void ShowTabOutline()
+    {
+        foreach (var tab in Tabs.Items.OfType<TabItem>())
+        {
+            if (_queue.Settings.TabOutline) tab.ClearValue(FocusVisualStyleProperty);
+            else tab.FocusVisualStyle = null;
+        }
+        if (_queue.Settings.TabOutline) Tabs.ClearValue(FocusVisualStyleProperty);
+        else Tabs.FocusVisualStyle = null;
     }
 
     private Settings Draft => _draft.Draft;
@@ -40,6 +55,9 @@ public partial class SettingsWindow : Window
         MainWindow.Fill(LanguageBox, Loc.Languages.Select(l => new Choice(l.Name, l.Code))
             .Prepend(new Choice(Loc.T("Как в Windows"), "auto")), Draft.Language);
         SkipBox.IsChecked = Draft.SkipReencodeConfirmation;
+        LossBox.IsChecked = Draft.ConfirmDataLoss;
+        TabOutlineBox.IsChecked = Draft.TabOutline;
+        ShortNamesBox.IsChecked = Draft.ShortMenuNames;
         MainWindow.Fill(ThemeBox, new Choice[]
             {
                 new(Loc.T("Как в Windows"), "system"), new(Loc.T("Светлая"), "light"), new(Loc.T("Тёмная"), "dark"),
@@ -53,9 +71,10 @@ public partial class SettingsWindow : Window
         var known = accents.Any(a => Equals(a.Value, Draft.Accent));
         MainWindow.Fill(AccentBox, known ? accents : accents.Append(new Choice(Draft.Accent!, Draft.Accent)), Draft.Accent);
         AccentText.Text = Draft.Accent ?? "";
+        TransparencyBox.IsChecked = Draft.TransparencyEnabled;
         TransparencySlider.Value = Draft.WindowTransparency;
+        ShowTransparencyRow();
         TransparencyText.Text = Draft.WindowTransparency + "%";
-        MicaBox.IsChecked = Draft.Transparency;
         TempText.Text = Draft.TempFolder ?? Loc.T("Системная: {0}", Path.GetTempPath());
         NotificationBox.IsChecked = Draft.NotificationSounds;
         ClickBox.IsChecked = Draft.ClickSounds;
@@ -70,7 +89,7 @@ public partial class SettingsWindow : Window
         var custom = Draft.Presets.Any(p => p.Name == Draft.Theme);
         DeleteButton.IsEnabled = custom;
         ExportButton.IsEnabled = Draft.AllPresets.Any(p => p.Name == Draft.Theme);
-        UninstallButton.IsEnabled = Shell.IsInstalled;
+        UninstallButton.IsEnabled = !_setup && Shell.IsInstalled;
         FfmpegText.Text = _queue.FfmpegStatus;
         if (_draft.IsDirty) StatusText.Text = "";
     }
@@ -80,13 +99,25 @@ public partial class SettingsWindow : Window
         if (_loading) return;
         Draft.Language = (string)MainWindow.Value(LanguageBox)!;
         Draft.SkipReencodeConfirmation = SkipBox.IsChecked == true;
+        Draft.ConfirmDataLoss = LossBox.IsChecked == true;
+        Draft.ShortMenuNames = ShortNamesBox.IsChecked == true;
+        Draft.TabOutline = TabOutlineBox.IsChecked == true;
         Draft.Theme = (string)MainWindow.Value(ThemeBox)!;
         Draft.WindowTransparency = (int)TransparencySlider.Value;
         TransparencyText.Text = Draft.WindowTransparency + "%";
-        Draft.Transparency = MicaBox.IsChecked == true;
+        Draft.TransparencyEnabled = TransparencyBox.IsChecked == true;
+        ShowTransparencyRow();
+        Appearance.Preview(Draft.EffectiveTransparency);
         Draft.NotificationSounds = NotificationBox.IsChecked == true;
         Draft.ClickSounds = ClickBox.IsChecked == true;
         ShowState();
+    }
+
+    // Выключенный ползунок остаётся на месте, но бледнеет и не двигается.
+    private void ShowTransparencyRow()
+    {
+        TransparencyRow.IsEnabled = Draft.TransparencyEnabled;
+        TransparencyRow.Opacity = Draft.TransparencyEnabled ? 1 : 0.4;
     }
 
     private void CustomAccent_Click(object sender, RoutedEventArgs e)
@@ -347,6 +378,7 @@ public partial class SettingsWindow : Window
         if (!Apply()) return;
         ApplyButton.IsEnabled = false;
         await AfterApplyAsync();
+        // Язык меняется только у заново созданных окон.
         if (Loc.Current != languageBefore) { Reopen = true; Close(); }
     }
 
@@ -362,6 +394,7 @@ public partial class SettingsWindow : Window
         Loc.SetLanguage(_queue.Settings.Language);
         Workspace.Root = _queue.Settings.TempFolder;
         Appearance.Apply(_queue.Settings);
+        ShowTabOutline();
         return true;
     }
 
@@ -371,7 +404,8 @@ public partial class SettingsWindow : Window
         {
             await _queue.FindToolsAsync();
             _queue.RecalculateAll();
-            StatusText.Text = Shell.RefreshMenu(_queue.FFmpeg, _queue.Tools, _queue.Settings.DisabledActions)
+            StatusText.Text = Shell.RefreshMenu(_queue.FFmpeg, _queue.Tools, _queue.Settings.DisabledActions,
+                    _queue.Settings.ShortMenuNames)
                 ? Loc.T("Настройки применены.")
                 : Loc.T("Изменения появятся в Проводнике после нажатия «Установить или обновить».");
             ShowTools();
@@ -383,12 +417,13 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private void Close_Click(object sender, RoutedEventArgs e) => Close();
-
-    // Крестик, Esc (IsCancel), Alt+F4 и закрытие владельца проходят через этот метод.
+    // Крестик, кнопка «Закрыть» и Esc (IsCancel — без своего обработчика, иначе вопрос задавался бы дважды),
+    // Alt+F4 и закрытие владельца проходят через этот метод.
     protected override void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
+        // Во время установки окно не закрывается, чтобы пользователь увидел результат.
+        if (_setup) { e.Cancel = true; return; }
         var applied = false;
         var language = Loc.Current;
         e.Cancel = !_draft.TryClose(() => Dialogs.Unsaved(this), () => applied = Apply());
@@ -402,50 +437,104 @@ public partial class SettingsWindow : Window
     private async Task AfterCloseAsync(string languageBefore)
     {
         await AfterApplyAsync();
-        if (Loc.Current != languageBefore) ((App)Application.Current).Reload(openSettings: false);
+        if (Loc.Current != languageBefore)
+            ((App)Application.Current).Reload(openSettings: false);
     }
 
     // ---------- Установка ----------
 
     private void ChooseFfmpeg_Click(object sender, RoutedEventArgs e) => Choose(ToolId.FFmpeg);
 
+    private bool _setup;
+
     private async void Install_Click(object sender, RoutedEventArgs e)
     {
-        await _queue.WhenIdle;
-        if (_queue.IsRunning) { Error(Loc.T("Дождитесь окончания конвертации или отмените её.")); return; }
+        if (_setup) return;
+        var update = Shell.IsInstalled;
+        StartSetup(Loc.T("Проверка программ и кодеков…"));
         try
         {
-            Shell.Install(_queue.FFmpeg, _queue.Tools, _queue.Settings.DisabledActions);
-            MessageBox.Show(this, Loc.T("Программа установлена.\n\nПравый клик по файлу → «Показать дополнительные параметры» (или Shift+F10) → FFmpeg Converter."), Caption);
+            await _queue.WhenIdle;
+            if (_queue.IsRunning) { EndSetup(Loc.T("Дождитесь окончания конвертации или отмените её."), success: false); return; }
+            var progress = new Progress<(int Percent, string Text)>(step => { if (_setup) ShowStep(step.Percent, step.Text); });
+            var ffmpeg = _queue.FFmpeg;
+            var tools = _queue.Tools;
+            var disabled = _queue.Settings.DisabledActions.ToList();
+            var shortNames = _queue.Settings.ShortMenuNames;
+            // Копирование и сотни записей реестра выполняются вне потока интерфейса.
+            await Task.Run(() => Shell.Install(ffmpeg, tools, disabled, shortNames, progress));
+            ShowStep(92, Loc.T("Создание ярлыка…"));
+            Shell.FinishInstall();
+            EndSetup((update ? Loc.T("Обновление успешно установлено") : Loc.T("Установка успешно завершена")) + "\n"
+                + Loc.T("Правый клик по файлу → «Показать дополнительные параметры» (или Shift+F10) → FFmpeg Converter."), success: true);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ConversionException
-            or System.Security.SecurityException or System.Runtime.InteropServices.COMException)
+        catch (OperationCanceledException)
         {
-            Error(Loc.T("Не удалось установить:") + "\n" + error.Message);
+            EndSetup(Loc.T("Отменено"), success: false);
         }
-        ShowState();
+        catch (Exception error)
+        {
+            // Любая причина должна быть видна здесь же, а не оставить индикатор крутиться.
+            Log.Error("Установка не выполнена", error);
+            EndSetup(Loc.T("Не удалось установить:") + "\n" + error.Message, success: false);
+        }
     }
 
-    private void Uninstall_Click(object sender, RoutedEventArgs e)
+    private async void Uninstall_Click(object sender, RoutedEventArgs e)
     {
+        if (_setup) return;
         if (_queue.IsRunning) { Error(Loc.T("Дождитесь окончания конвертации или отмените её.")); return; }
         if (MessageBox.Show(this, Loc.T("Удалить программу и пункты контекстного меню? Ваши файлы не затрагиваются."), Caption,
                 MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         var settings = MessageBox.Show(this, Loc.T("Удалить также настройки и пресеты оформления программы?"), Caption,
             MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+        var installed = Shell.RunsInstalledCopy;
+        StartSetup(Loc.T("Удаление программы…"));
         try
         {
-            var installed = Shell.RunsInstalledCopy;
-            Shell.Uninstall(settings);
-            MessageBox.Show(this, Loc.T("Программа удалена."), Caption);
-            Shell.RemoveFilesAfterExit();
-            if (installed) Application.Current.Shutdown();
-            else ShowState();
+            await UninstallWindow.RunAsync(settings, ShowStep);
+            EndSetup(Loc.T("Программа удалена."), success: true);
+            if (installed)
+            {
+                await Task.Delay(1500);
+                Application.Current.Shutdown();
+            }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        catch (Exception error)
         {
-            Error(Loc.T("Не удалось удалить:") + "\n" + error.Message);
+            Log.Error("Удаление не выполнено", error);
+            EndSetup(Loc.T("Не удалось удалить:") + "\n" + error.Message, success: false);
         }
+    }
+
+    private void StartSetup(string text)
+    {
+        _setup = true;
+        InstallButton.IsEnabled = UninstallButton.IsEnabled = ApplyButton.IsEnabled = Tabs.IsHitTestVisible = false;
+        SetupPanel.Visibility = SetupProgress.Visibility = Visibility.Visible;
+        SetupText.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
+        SetupProgress.IsIndeterminate = true;
+        SetupText.Text = text;
+        SetupPanel.BringIntoView();
+    }
+
+    private void ShowStep(int percent, string text)
+    {
+        SetupProgress.IsIndeterminate = false;
+        SetupProgress.Value = percent;
+        SetupText.Text = text;
+    }
+
+    private void EndSetup(string text, bool success)
+    {
+        _setup = false;
+        // Полоса нужна только во время работы, результат остаётся текстом.
+        SetupProgress.IsIndeterminate = false;
+        SetupProgress.Visibility = Visibility.Collapsed;
+        SetupText.Text = (success ? "✓ " : "✗ ") + text;
+        if (!success) SetupText.SetResourceReference(TextBlock.ForegroundProperty, "SystemFillColorCriticalBrush");
+        InstallButton.IsEnabled = Tabs.IsHitTestVisible = true;
+        ShowState();
     }
 
     private void Error(string message)

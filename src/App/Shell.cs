@@ -35,12 +35,16 @@ public static class Shell
     public static bool RunsInstalledCopy =>
         IsInstalled && Environment.ProcessPath is { } current && OutputPath.Same(current, InstalledExe);
 
-    private static string CurrentVersion => typeof(Shell).Assembly.GetName().Version?.ToString(3) ?? "2.0.0";
+    private static string CurrentVersion => typeof(Shell).Assembly.GetName().Version?.ToString(3) ?? "2.1.0";
 
-    public static void Install(FFmpeg? ffmpeg, IReadOnlyDictionary<ToolId, ToolStatus> tools, IReadOnlyCollection<string> disabled)
+    public static void Install(FFmpeg? ffmpeg, IReadOnlyDictionary<ToolId, ToolStatus> tools, IReadOnlyCollection<string> disabled,
+        bool shortNames, IProgress<(int, string)>? progress = null)
     {
+        progress?.Report((10, Loc.T("Копирование файлов программы…")));
         var exe = CopyProgram();
-        WriteMenu(exe, MenuModel.Build(ffmpeg, tools, disabled));
+        progress?.Report((45, Loc.T("Запись контекстного меню…")));
+        WriteMenu(exe, MenuModel.Build(ffmpeg, tools, disabled, shortNames));
+        progress?.Report((80, Loc.T("Регистрация программы в Windows…")));
         using (var uninstall = Registry.CurrentUser.CreateSubKey(UninstallKey))
         {
             uninstall.SetValue("DisplayName", "FFmpeg Right-Click Converter");
@@ -51,7 +55,12 @@ public static class Shell
             uninstall.SetValue("NoModify", 1, RegistryValueKind.DWord);
             uninstall.SetValue("NoRepair", 1, RegistryValueKind.DWord);
         }
-        Shortcut.Create(exe);
+    }
+
+    /// <summary>Ярлык создаётся через COM, поэтому вызывается из потока интерфейса.</summary>
+    public static void FinishInstall()
+    {
+        Shortcut.Create(InstalledExe);
         NotifyExplorer();
     }
 
@@ -60,12 +69,12 @@ public static class Shell
     /// </summary>
     /// <returns>false — установлена другая версия, меню не тронуто.</returns>
     public static bool RefreshMenu(FFmpeg? ffmpeg, IReadOnlyDictionary<ToolId, ToolStatus> tools,
-        IReadOnlyCollection<string> disabled)
+        IReadOnlyCollection<string> disabled, bool shortNames)
     {
         if (!IsInstalled) return true;
         using (var key = Registry.CurrentUser.OpenSubKey(UninstallKey))
             if (key?.GetValue("DisplayVersion") as string != CurrentVersion) return false;
-        WriteMenu(InstalledExe, MenuModel.Build(ffmpeg, tools, disabled));
+        WriteMenu(InstalledExe, MenuModel.Build(ffmpeg, tools, disabled, shortNames));
         NotifyExplorer();
         return true;
     }
@@ -96,12 +105,15 @@ public static class Shell
         }
     }
 
-    public static void Uninstall(bool removeSettings)
+    public static void Uninstall(bool removeSettings, Action<int, string>? step = null)
     {
+        step?.Invoke(15, Loc.T("Удаление пунктов контекстного меню…"));
         RemoveMenu();
+        step?.Invoke(55, Loc.T("Удаление ярлыка и записи о программе…"));
         Shortcut.Remove();
         Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, throwOnMissingSubKey: false);
         NotifyExplorer();
+        step?.Invoke(85, Loc.T("Удаление файлов программы и настроек…"));
 
         if (!removeSettings) return;
         foreach (var name in new[] { "log.txt", "log.old.txt" })
@@ -136,6 +148,9 @@ public static class Shell
 
     private static string VerbKey(string target) => $@"{Classes}SystemFileAssociations\.{target}\shell\{Verb}";
 
+    // Пункт «TAR» из 2.1.0-предварительной для любых файлов и папок: удаляется при обновлении.
+    private static string PackVerbKey(string target) => $@"{Classes}{target}\shell\{Verb}.Tar";
+
     private static void RemoveMenu()
     {
         using (var classes = Registry.CurrentUser.OpenSubKey(Classes.TrimEnd('\\'), writable: true))
@@ -146,6 +161,8 @@ public static class Shell
             .Distinct();
         foreach (var target in targets)
             Registry.CurrentUser.DeleteSubKeyTree(VerbKey(target), throwOnMissingSubKey: false);
+        foreach (var target in new[] { "*", "Directory" })
+            Registry.CurrentUser.DeleteSubKeyTree(PackVerbKey(target), throwOnMissingSubKey: false);
         // Пункты «архивировать» из черновых сборок 2.0.0 больше не используются.
         foreach (var target in new[] { "*", "Directory" })
             Registry.CurrentUser.DeleteSubKeyTree($@"{Classes}{target}\shell\{Verb}.Archive", throwOnMissingSubKey: false);

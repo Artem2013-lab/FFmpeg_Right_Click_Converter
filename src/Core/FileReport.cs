@@ -9,45 +9,87 @@ public static class FileReport
 {
     public static async Task<string> BuildAsync(string path, FFmpeg? ffmpeg, CancellationToken token = default)
     {
+        var basic = Basic(path);
+        var technical = await TechnicalAsync(path, ffmpeg, token);
+        return technical.Length == 0 ? basic : basic + Environment.NewLine + Environment.NewLine + technical;
+    }
+
+    /// <summary>Свойства из файловой системы: мгновенно, без запуска внешних программ.</summary>
+    public static string Basic(string path)
+    {
         path = Path.GetFullPath(path);
         var file = new FileInfo(path);
         if (!file.Exists) throw new ConversionException(Loc.T("Файл не найден: ") + path);
         var report = new StringBuilder();
         var extension = FileHandlers.Extension(path);
         Line(report, "Имя", file.Name);
-        Line(report, "Папка", file.DirectoryName);
+        var folder = file.DirectoryName ?? "";
+        Line(report, "Папка", folder.Length == 0 || Path.EndsInDirectorySeparator(folder) ? folder : folder + Path.DirectorySeparatorChar);
         Line(report, "Расширение", extension.Length > 0 ? extension.ToUpperInvariant() : "—");
         Line(report, "Размер", Size(file.Length));
         Line(report, "Изменён", file.LastWriteTime.ToString("g", CultureInfo.CurrentCulture));
-
-        // FFprobe «читает» и обычный текст как видео, поэтому запускается только для мультимедиа.
-        var media = MediaInfo.VideoExtensions.Contains(extension) || MediaInfo.AudioExtensions.Contains(extension)
-            || MediaInfo.ImageExtensions.Contains(extension);
-        if (!media) return report.ToString().TrimEnd();
-        if (ffmpeg is null)
-        {
-            report.AppendLine().AppendLine(Loc.T("Чтобы увидеть кодеки и дорожки, нужен FFmpeg."));
-            return report.ToString().TrimEnd();
-        }
-
-        List<string> arguments = ["-v", "error", "-show_format", "-show_streams", "-show_chapters", "-of", "json",
-            .. MediaInfo.InputArguments(path)];
-        var result = await FFmpeg.RunAsync(ffmpeg.FfprobePath, arguments, token);
-        if (result.ExitCode != 0)
-            throw new ConversionException(Loc.T("FFprobe не смог прочитать файл:\n") + result.Error.Trim());
-        Append(report, result.Output);
         return report.ToString().TrimEnd();
     }
 
+    /// <summary>FFprobe «читает» и обычный текст как видео, поэтому запускается только для мультимедиа.</summary>
+    public static bool HasTechnical(string path)
+    {
+        var extension = FileHandlers.Extension(path);
+        return MediaInfo.VideoExtensions.Contains(extension) || MediaInfo.AudioExtensions.Contains(extension)
+            || MediaInfo.ImageExtensions.Contains(extension);
+    }
+
+    /// <summary>Контейнер и дорожки по данным FFprobe; пустая строка — файл не мультимедийный.</summary>
+    public static async Task<string> TechnicalAsync(string path, FFmpeg? ffmpeg, CancellationToken token = default)
+    {
+        if (!HasTechnical(path)) return "";
+        if (ffmpeg is null) return Loc.T("Чтобы увидеть кодеки и дорожки, нужен FFmpeg.");
+        path = Path.GetFullPath(path);
+        List<string> arguments = ["-v", "error", "-show_format", "-show_streams", "-show_chapters", "-of", "json",
+            .. MediaInfo.InputArguments(path)];
+        var result = await FFmpeg.RunAsync(ffmpeg.FfprobePath, arguments, token, TimeSpan.FromMinutes(1));
+        if (result.ExitCode != 0)
+            throw new ConversionException(Loc.T("FFprobe не смог прочитать файл:\n") + result.Error.Trim());
+        var report = new StringBuilder();
+        Append(report, result.Output, FileHandlers.Extension(path));
+        return report.ToString().Trim();
+    }
+
+    /// <summary>Привычное название кодека вместо длинного перечисления из FFprobe.</summary>
+    public static string CodecName(string codec) => codec switch
+    {
+        "" => "",
+        "h264" => "H.264 (AVC)", "hevc" => "H.265 (HEVC)", "av1" => "AV1", "vp8" => "VP8", "vp9" => "VP9",
+        "mpeg4" => "MPEG-4 Part 2", "mpeg2video" => "MPEG-2", "mpeg1video" => "MPEG-1", "mjpeg" => "Motion JPEG",
+        "prores" => "ProRes", "theora" => "Theora", "wmv1" => "WMV 7", "wmv2" => "WMV 8", "wmv3" => "WMV 9",
+        "aac" => "AAC", "mp3" => "MP3", "mp2" => "MP2", "opus" => "Opus", "vorbis" => "Vorbis", "flac" => "FLAC",
+        "alac" => "ALAC", "ac3" => "AC-3", "eac3" => "E-AC-3", "dts" => "DTS", "truehd" => "TrueHD", "wmav2" => "WMA",
+        "png" => "PNG", "gif" => "GIF", "webp" => "WebP", "bmp" => "BMP", "tiff" => "TIFF",
+        "subrip" => "SubRip (SRT)", "ass" => "ASS", "webvtt" => "WebVTT", "mov_text" => "MP4 Timed Text",
+        "hdmv_pgs_subtitle" => "PGS", "dvd_subtitle" => "VobSub",
+        _ when codec.StartsWith("pcm_", StringComparison.Ordinal) => "PCM (" + codec[4..] + ")",
+        _ => codec.ToUpperInvariant(),
+    };
+
+    // Один демультиплексор FFmpeg обслуживает несколько форматов, поэтому название уточняется по расширению.
+    private static string Container(string formatName, string longName, string extension) => formatName switch
+    {
+        "mov,mp4,m4a,3gp,3g2,mj2" => extension is "mov" or "m4a" or "3gp" ? extension.ToUpperInvariant() : "MP4",
+        "matroska,webm" => extension == "webm" ? "WebM" : extension == "mka" ? "MKA" : "MKV",
+        "avi" => "AVI", "mp3" => "MP3", "wav" => "WAV", "flac" => "FLAC", "ogg" => "OGG", "gif" => "GIF",
+        "image2" or "png_pipe" or "jpeg_pipe" or "webp_pipe" or "bmp_pipe" or "tiff_pipe" => extension.ToUpperInvariant(),
+        _ => longName.Length > 0 ? longName : formatName,
+    };
+
     /// <summary>Разбирает JSON от ffprobe и дописывает разделы отчёта.</summary>
-    public static void Append(StringBuilder report, string json)
+    public static void Append(StringBuilder report, string json, string extension = "")
     {
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
         if (root.TryGetProperty("format", out var format))
         {
             report.AppendLine();
-            Line(report, "Контейнер", Join(Text(format, "format_long_name"), Text(format, "format_name")));
+            Line(report, "Контейнер", Container(Text(format, "format_name"), Text(format, "format_long_name"), extension));
             if (Number(format, "duration") is > 0 and var seconds) Line(report, "Длительность", Timecode.Format(Math.Round(seconds, 2)));
             if (Number(format, "bit_rate") is > 0 and var rate) Line(report, "Общий битрейт", BitRate(rate));
             if (Tag(format, "title") is { Length: > 0 } title) Line(report, "Название", title);
@@ -65,7 +107,7 @@ public static class FileReport
                     "subtitle" => Loc.T("Субтитры"),
                     _ => type.Length > 0 ? type : Loc.T("Данные"),
                 }));
-                Line(report, "Кодек", Join(Text(stream, "codec_long_name"), Text(stream, "codec_name")));
+                Line(report, "Кодек", CodecName(Text(stream, "codec_name")));
                 var profile = Text(stream, "profile");
                 if (profile.Length > 0 && profile != "unknown")
                     Line(report, "Профиль", profile + (Number(stream, "level") is > 0 and var level && type == "video" ? $" · level {level}" : ""));
@@ -109,9 +151,6 @@ public static class FileReport
         if (!string.IsNullOrEmpty(value))
             report.Append(Loc.T(label)).Append(": ").AppendLine(new string(value.Select(c => char.IsControl(c) ? ' ' : c).ToArray()));
     }
-
-    private static string Join(string longName, string name) =>
-        longName.Length == 0 ? name : name.Length == 0 ? longName : $"{longName} ({name})";
 
     private static string Text(JsonElement element, string name) =>
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) ? value.ToString() : "";
